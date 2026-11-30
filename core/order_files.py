@@ -49,6 +49,8 @@ class OrderLine:
     po_number: str = ""
     line_number: str = ""
     buyable: bool = True
+    # Checkout of a whole order in one cart: how many products the cart holds (buy_qty is then their total).
+    cart_items: int = 1
 
     @property
     def key(self):

@@ -29,6 +29,9 @@ class Amazon(Vendor):
     place_selectors = ["input[name='placeYourOrder1']", "#placeOrder input", "#placeOrder", "#submitOrderButtonId input",
                        "#bottomSubmitOrderButtonId input", "span.a-button:has-text('Place your order') input.a-button-input",
                        "input[aria-labelledby*='placeOrder' i]", "button:text-is('Place your order')"]
+    # All items of one marketplace order in one cart and one checkout. Amazon may still split it into several
+    # orders (items from different sellers or warehouses): read_order_numbers matches each item to its order.
+    multi_item_cart = True
 
     @property
     def cart_url(self):
@@ -450,31 +453,41 @@ class Amazon(Vendor):
     reads_checkout_total = True
 
     def choose_delivery(self, page, line, today=None):
-        """Pick the delivery option by the day rules (core.delivery) and keep "Reduce packaging" selected."""
+        """Pick the delivery option by the day rules (core.delivery) and keep "Reduce packaging" selected.
+
+        A cart Amazon sends in several shipments shows one group of delivery options per shipment (radio buttons
+        with their own name): each group gets its own pick, and the order is not bought when any shipment has no
+        option within the day limits. The result is the latest date, the fees added up and the options' texts."""
         today = today or date.today()
-        options = dl.parse_options(_delivery_rows(page), today)
-        if not options:
+        groups = _delivery_groups(page, today)
+        if not groups:
             # One fixed option (no radio buttons): read its "Arriving by <date>" heading.
             heading = _arriving_text(page)
             when = dl.arrival_date(heading, today)
             if when is None:
                 raise VendorError("no delivery date found at checkout; not bought (the day limits could not be "
                                   "checked); " + _where(page))
-            options = [dl.Option(-1, heading, when, dl.option_fee(heading), True)]
-        choice = dl.choose(options, today)
-        if choice.option is None:
-            return {"too_late": True, "reason": choice.reason, "text": options[0].text}
-        opt = choice.option
-        if not opt.checked:
-            _click_radio(page, opt.index)
-            settle(page, 2000)
-            again = dl.parse_options(_delivery_rows(page), today)
-            now = next((o for o in again if o.text == opt.text), None)
-            if now is None or not now.checked:
-                raise VendorError(f"could not select the delivery option {opt.text[:80]!r}")
+            groups = {"": [dl.Option(-1, heading, when, dl.option_fee(heading), True)]}
+        picked = []
+        for n, (name, options) in enumerate(groups.items(), 1):
+            choice = dl.choose(options, today)
+            if choice.option is None:
+                reason = choice.reason if len(groups) == 1 else f"shipment {n} of {len(groups)}: {choice.reason}"
+                return {"too_late": True, "reason": reason, "text": options[0].text}
+            opt = choice.option
+            if not opt.checked:
+                _click_radio(page, opt.index)
+                settle(page, 2000)
+                again = _delivery_groups(page, today).get(name, [])
+                now = next((o for o in again if o.text == opt.text), None)
+                if now is None or not now.checked:
+                    raise VendorError(f"could not select the delivery option {opt.text[:80]!r}")
+            picked.append(opt)
         self.choose_packaging(page)
-        fee = opt.fee if opt.fee is not None else Decimal("0")
-        return {"date": opt.date, "days": opt.days(today), "fee": fee, "text": opt.text}
+        last = max(picked, key=lambda o: o.date)
+        fee = sum((o.fee if o.fee is not None else Decimal("0")) for o in picked)
+        text = " + ".join(o.text for o in picked) if len(picked) > 1 else last.text
+        return {"date": last.date, "days": last.days(today), "fee": fee, "text": text}
 
     def choose_packaging(self, page):
         """When Amazon asks how to pack: "Reduce packaging, dispatch in manufacturer's container"."""
@@ -504,6 +517,10 @@ class Amazon(Vendor):
             self._title = (page.locator("#productTitle").first.inner_text(timeout=3000) or "").strip()
         except Exception:
             self._title = getattr(self, "_title", "")
+        self._asin = asin_of(url)
+        if not hasattr(self, "cart_titles"):
+            self.cart_titles = {}
+        self.cart_titles[url] = self._title
 
     def read_order_number(self, page):
         """The order number on the confirmation page, else from "Returns & orders": the newest order whose
@@ -518,21 +535,58 @@ class Amazon(Vendor):
         return self.find_order_in_history(page)
 
     def find_order_in_history(self, page, tries=3):
-        title = getattr(self, "_title", "")
-        name = getattr(self, "_ship_name", "")
-        if not title:
+        title, asin = getattr(self, "_title", ""), getattr(self, "_asin", "")
+        if not title and not asin:
             return None
-        for _ in range(tries):  # a new order can take a few seconds to show in the list
+        return self.match_orders_in_history(page, [(title, asin)], [], tries)[0]
+
+    def read_order_numbers(self, page, entries):
+        """After one checkout of several items: (order number, note) for each item.
+
+        One number on the confirmation page: every item has it. Several (Amazon split the cart into orders) or
+        none: each item's order is found in "Returns & orders" by its ASIN or title and the customer's name,
+        among the numbers of this purchase. An item that cannot be matched gets all of this purchase's numbers
+        with a note, so nothing is lost; with no number at all it is (None, "")."""
+        found = list(dict.fromkeys(self.order_re.findall(body_text(page))))
+        log.info("      confirmation page order numbers: %s", ", ".join(found) or "none")
+        if len(found) == 1:
+            return [(found[0], "")] * len(entries)
+        if len(found) > 1:
+            log.info("      Amazon split the purchase into %d orders", len(found))
+        titles = getattr(self, "cart_titles", {})
+        items = [(titles.get(e.url, ""), asin_of(e.url)) for e in entries]
+        out = []
+        for number in self.match_orders_in_history(page, items, found):
+            if number:
+                out.append((number, ""))
+            elif found:
+                out.append((", ".join(found), f"Amazon split this purchase into {len(found)} orders; which one holds "
+                                              "this item was not found in Returns & orders"))
+            else:
+                out.append((None, ""))
+        return out
+
+    def match_orders_in_history(self, page, items, allowed, tries=3):
+        """Order number for each (title, asin) item from "Returns & orders" (None when not found). ``allowed``:
+        only these order numbers count (the ones just placed); empty = any of the newest orders."""
+        name = getattr(self, "_ship_name", "")
+        out = [None] * len(items)
+        for attempt in range(tries):  # a new order can take a few seconds to show in the list
             goto(page, self.base + ORDER_HISTORY_PATH)
             settle(page, 2000)
-            try:
-                number = page.evaluate(_FIND_ORDER_JS, [title, name])
-            except Exception:
-                number = None
-            if number and self.order_re.fullmatch(number):
-                return number
+            for i, (title, asin) in enumerate(items):
+                if out[i] or not (title or asin):
+                    continue
+                try:
+                    number = page.evaluate(_FIND_ORDER_JS, [title, name, asin, list(allowed)])
+                except Exception:
+                    number = None
+                if number and self.order_re.fullmatch(number):
+                    out[i] = number
+            if all(out) or attempt + 1 == tries:
+                break
             page.wait_for_timeout(3000)
-        return None
+        return out
 
 
 # How long the address / payment / review step may take to draw after "Proceed to checkout".
@@ -564,7 +618,7 @@ _DELIVERY_ROWS_JS = r"""() => [...document.querySelectorAll('input[type=radio]')
   }
   if (!text) text = ((r.closest('label') || {}).innerText || '').trim();
   const shown = !!(r.offsetParent || el.offsetParent);
-  return {index, text: text.slice(0, 300), checked: r.checked, shown};
+  return {index, name: r.name || '', text: text.slice(0, 300), checked: r.checked, shown};
 }).filter(x => x.shown && x.text)"""
 _CLICK_RADIO_JS = r"""(i) => { const r = document.querySelectorAll('input[type=radio]')[i]; if (!r) return false;
   r.click(); return r.checked; }"""
@@ -597,6 +651,25 @@ def _delivery_rows(page):
         return page.evaluate(_DELIVERY_ROWS_JS) or []
     except Exception:
         return []
+
+
+def _delivery_groups(page, today):
+    """{radio name: [Option]}: the delivery options with a date, one group per shipment, in page order."""
+    groups = {}
+    for r in _delivery_rows(page):
+        opts = dl.parse_options([r], today)
+        if opts:
+            groups.setdefault(str(r.get("name") or ""), []).extend(opts)
+    return groups
+
+
+ASIN_RE = re.compile(r"/(?:dp|gp/product|gp/aw/d|o/ASIN)/([A-Z0-9]{10})(?:[/?#]|$)", re.I)
+
+
+def asin_of(url):
+    """The product's ASIN from an Amazon product link ('' when the link has none)."""
+    m = ASIN_RE.search(url or "")
+    return m.group(1).upper() if m else ""
 
 
 def _click_radio(page, index):
@@ -901,12 +974,15 @@ def _value(page, selectors):
 
 ORDER_HISTORY_PATH = "/gp/css/order-history"
 
-# "Returns & orders": order cards newest first. A card matches when it shows the start of the product title
-# (Amazon cuts long titles) and the "Dispatch to" name; its "ORDER # 503-7159982-8255043" is returned.
-_FIND_ORDER_JS = r"""([title, name]) => {
+# "Returns & orders": order cards newest first. A card matches when it links to the product (its ASIN) or shows
+# the start of the product title (Amazon cuts long titles), and shows the "Dispatch to" name; with ``allowed``
+# numbers only those cards count. Its "ORDER # 503-7159982-8255043" is returned.
+_FIND_ORDER_JS = r"""([title, name, asin, allowed]) => {
   const norm = t => (t || '').toUpperCase().replace(/[^A-Z0-9]+/g, ' ').trim();
   const want = norm(title).split(' ').slice(0, 8).join(' ');
   const who = norm(name);
+  const only = new Set(allowed || []);
+  const hasAsin = c => !!asin && [...c.querySelectorAll('a[href]')].some(a => (a.getAttribute('href') || '').includes(asin));
   const re = /\b\d{3}-\d{7}-\d{7}\b/;
   const cards = [...document.querySelectorAll('.order-card, .js-order-card, .a-box-group, [class*=order-card i]')]
     .filter(c => re.test(c.innerText || ''));
@@ -916,8 +992,9 @@ _FIND_ORDER_JS = r"""([title, name]) => {
     const num = text.match(re)[0];
     if (seen.has(num)) continue;
     seen.add(num);
+    if (only.size && !only.has(num)) continue;
     const t = norm(text);
-    if (want && t.includes(want) && (!who || t.includes(who))) return num;
+    if ((hasAsin(c) || (want && t.includes(want))) && (!who || t.includes(who))) return num;
     if (seen.size >= 10) break;  // only the newest orders
   }
   return null;

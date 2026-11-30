@@ -5,7 +5,10 @@ import re
 import sys
 import time
 import traceback
+from dataclasses import replace
+from decimal import Decimal
 from pathlib import Path
+from types import SimpleNamespace
 
 from . import results as R
 from .browser import ROOT, BrowserSession, find_account, load_accounts
@@ -131,7 +134,25 @@ def _profit_problem(entry, delivery):
 
 
 def process_lines(lines, mapping, account, vendor, store, place, lazy, lookup=False):
-    for n, line in enumerate(lines, 1):
+    """Each line on its own; with a vendor that buys a whole order in one cart (``multi_item_cart``), the lines
+    of one marketplace order (same order id) are checked out together: one cart, one Place your order."""
+    groups = _groups(lines) if (getattr(vendor, "multi_item_cart", False) and not lookup) else [[l] for l in lines]
+    n = 0
+    for group in groups:
+        if len(group) > 1:
+            log.info("---- lines %d-%d of %d: order %s, %d items in one cart", n + 1, n + len(group), len(lines),
+                     group[0].order_id, len(group))
+            began = time.monotonic()
+            for res in _process_cart(group, mapping, account, vendor, store, place, lazy):
+                store.record(res)
+                log.info("order %s sku %s -> %s%s", res.order_id, res.sku, str(res.status).upper(),
+                         f" ({res.error})" if res.error else "")
+            store.flush(lines)
+            log.info("order %s: cart took %.0fs", group[0].order_id, time.monotonic() - began)
+            n += len(group)
+            continue
+        line = group[0]
+        n += 1
         log.info("---- line %d of %d: order %s sku %s qty %s", n, len(lines), line.order_id, line.sku,
                  getattr(line, "buy_qty", ""))
         began = time.monotonic()
@@ -141,6 +162,14 @@ def process_lines(lines, mapping, account, vendor, store, place, lazy, lookup=Fa
         store.flush(lines)
         log.info("order %s sku %s -> %s%s  [line took %.0fs]", line.order_id, line.sku, str(res.status).upper(),
                  f" ({res.error})" if res.error else "", time.monotonic() - began)
+
+
+def _groups(lines):
+    """Lines grouped by marketplace order id, in the order the orders first appear."""
+    out = {}
+    for l in lines:
+        out.setdefault(str(l.order_id).strip(), []).append(l)
+    return list(out.values())
 
 
 def _lookup(line, mapping, vendor, lazy):
@@ -173,20 +202,67 @@ def _lookup(line, mapping, vendor, lazy):
             pass
 
 
-def _process(line, mapping, account, vendor, store, place, lazy):
+def _precheck(line, mapping, account, vendor, store):
+    """Checks that need no browser: (result, None) when the line is not bought, else (None, mapping entry)."""
     if not line.buyable:
-        return _result(line, R.SKIPPED_STATUS, error=f"status {line.status_raw!r} / qty {line.buy_qty}")
+        return _result(line, R.SKIPPED_STATUS, error=f"status {line.status_raw!r} / qty {line.buy_qty}"), None
     if store.already_purchased(line.order_id, line.sku):
-        return _result(line, R.SKIPPED_PURCHASED)
+        return _result(line, R.SKIPPED_PURCHASED), None
     entry = mapping.get(sku_key(line.sku))
     if entry is None:
-        return _result(line, R.UNMAPPED)
+        return _result(line, R.UNMAPPED), None
     if entry.vendor != account.vendor:
-        return _result(line, R.WRONG_VENDOR, entry, error=f"line belongs to vendor {entry.vendor}")
+        return _result(line, R.WRONG_VENDOR, entry, error=f"line belongs to vendor {entry.vendor}"), None
     try:
         vendor.precheck(line)
     except Exception as e:
-        return _result(line, R.FAILED, entry, error=str(e))
+        return _result(line, R.FAILED, entry, error=str(e)), None
+    return None, entry
+
+
+def _check_and_add(at, line, entry, vendor, session, page, shot_base):
+    """Product page: customer's postcode, variant, stock, price, SKU, quantity, then Add to cart.
+
+    Returns (stock, result): result is None when the item was added, else why it was not."""
+    at("open product", entry.url)
+    vendor.open_product(page, entry.url)
+    at("set delivery postcode", getattr(line, "postcode", ""))
+    vendor.set_delivery_postcode(page, line)  # stock / price / delivery for the customer's postcode
+    at("select variant", entry.vendor_sku or "-")
+    vendor.select_variant(page, entry.vendor_sku)
+    at("read stock")
+    stock = vendor.read_stock(page)
+    log.info("      stock: %s", stock)
+    if stock is None:
+        return "", _result(line, R.STOCK_UNKNOWN, entry, "", error="page shows no stock number",
+                           shot=session.screenshot(page, f"{shot_base}_stock_unknown.png"))
+    if stock < line.buy_qty:
+        return stock, _result(line, R.OUT_OF_STOCK, entry, stock, error=f"need {line.buy_qty}")
+    if entry.max_price is not None:
+        # Auto Purchasing price guard: never pay more than the price the web app checked.
+        at("read price")
+        price = vendor.read_price(page)
+        log.info("      price: %s (Max Price %s)", price, entry.max_price)
+        if price is None:
+            return stock, _result(line, R.FAILED, entry, stock,
+                                  error=f"price not readable on the page; not bought (Max Price {entry.max_price})",
+                                  shot=session.screenshot(page, f"{shot_base}_price_unknown.png"))
+        if price > entry.max_price:
+            return stock, _result(line, R.PRICE_CHANGED, entry, stock,
+                                  error=f"vendor price {price} is above the checked price {entry.max_price}")
+    at("check vendor SKU on the page")
+    vendor.check_sku(page, entry.vendor_sku)
+    at("set quantity", line.buy_qty)
+    vendor.set_quantity(page, line.buy_qty)
+    at("add to cart")
+    vendor.add_to_cart(page)
+    return stock, None
+
+
+def _process(line, mapping, account, vendor, store, place, lazy):
+    res, entry = _precheck(line, mapping, account, vendor, store)
+    if res is not None:
+        return res
 
     at = _Steps()
     at("start Chrome", account.name)
@@ -197,38 +273,9 @@ def _process(line, mapping, account, vendor, store, place, lazy):
         # Cart emptied first, so the product page is opened only once (it was opened again after the cart).
         at("clear cart")
         vendor.clear_cart(page)
-        at("open product", entry.url)
-        vendor.open_product(page, entry.url)
-        at("set delivery postcode", getattr(line, "postcode", ""))
-        vendor.set_delivery_postcode(page, line)  # stock / price / delivery for the customer's postcode
-        at("select variant", entry.vendor_sku or "-")
-        vendor.select_variant(page, entry.vendor_sku)
-        at("read stock")
-        stock = vendor.read_stock(page)
-        log.info("      stock: %s", stock)
-        if stock is None:
-            return _result(line, R.STOCK_UNKNOWN, entry, "", error="page shows no stock number",
-                           shot=session.screenshot(page, f"{shot_base}_stock_unknown.png"))
-        if stock < line.buy_qty:
-            return _result(line, R.OUT_OF_STOCK, entry, stock, error=f"need {line.buy_qty}")
-        if entry.max_price is not None:
-            # Auto Purchasing price guard: never pay more than the price the web app checked.
-            at("read price")
-            price = vendor.read_price(page)
-            log.info("      price: %s (Max Price %s)", price, entry.max_price)
-            if price is None:
-                return _result(line, R.FAILED, entry, stock,
-                               error=f"price not readable on the page; not bought (Max Price {entry.max_price})",
-                               shot=session.screenshot(page, f"{shot_base}_price_unknown.png"))
-            if price > entry.max_price:
-                return _result(line, R.PRICE_CHANGED, entry, stock,
-                               error=f"vendor price {price} is above the checked price {entry.max_price}")
-        at("check vendor SKU on the page")
-        vendor.check_sku(page, entry.vendor_sku)
-        at("set quantity", line.buy_qty)
-        vendor.set_quantity(page, line.buy_qty)
-        at("add to cart")
-        vendor.add_to_cart(page)
+        stock, problem = _check_and_add(at, line, entry, vendor, session, page, shot_base)
+        if problem is not None:
+            return problem
         at("checkout: shipping address")
         vendor.fill_shipping(page, line)
         # Checkout: delivery option by the day rules, packaging, then the Order Total against Max Total.
@@ -269,6 +316,162 @@ def _process(line, mapping, account, vendor, store, place, lazy):
         return _result(line, R.FAILED, entry, stock, error=f"{type(e).__name__}: {e}"[:300],
                        shot=_shot(session, vendor, page, f"{shot_base}_failed.png"))
     finally:
+        try:
+            page.close()
+        except Exception:
+            pass
+
+
+def _held(line, entry, stock, why):
+    """An item of a cart that was not bought because another item of the same order could not be."""
+    return _result(line, R.FAILED, entry, stock, error=f"not bought: {why}; nothing of this order was bought")
+
+
+def _cart_max_total(entries):
+    """Max Total of the whole cart: the lines' Max Totals added up (no guard when a line has none)."""
+    totals = [e.max_total for e in entries]
+    if not totals or any(t is None for t in totals):
+        return None
+    return sum(totals)
+
+
+def _share_delivery(delivery, entries):
+    """The cart's delivery for each line: the same date and option; the fee on the first line (0 on the others)
+    and the Order Total shared by the lines' Max Totals (equal shares without them), so the web app's per-line
+    sums give the whole order's fee and total."""
+    out = []
+    total = delivery.get("checkout_total")
+    weights = [e.max_total for e in entries]
+    if any(w is None for w in weights) or not sum(weights):
+        weights = [1] * len(entries)
+    left = total
+    for i, _e in enumerate(entries):
+        d = dict(delivery)
+        if i and d.get("fee") is not None:
+            d["fee"] = 0
+        if total is not None:
+            if i == len(entries) - 1:
+                d["checkout_total"] = left
+            else:
+                part = (total * weights[i] / sum(weights)).quantize(Decimal("0.01"))
+                d["checkout_total"] = part
+                left -= part
+        out.append(d)
+    return out
+
+
+def _process_cart(lines, mapping, account, vendor, store, place, lazy):
+    """All items of one marketplace order in one cart, one checkout and one Place your order.
+
+    Nothing is bought when any item cannot be: each item is checked (stock, price, SKU) and added; the first item
+    that fails stops the order, the cart is emptied and the other items are reported as not bought. Lines already
+    bought or not to be bought (status) stay out of the cart. The order numbers Amazon gives (one, or several when
+    it splits the order) are matched to the items by the vendor (``read_order_numbers``)."""
+    results, cart, blocked = {}, [], []
+    for line in lines:
+        res, entry = _precheck(line, mapping, account, vendor, store)
+        if res is None:
+            cart.append((line, entry))
+        else:
+            results[line.key] = res
+            if res.status in (R.UNMAPPED, R.WRONG_VENDOR, R.FAILED):
+                blocked.append(res)
+    if blocked:
+        why = "; ".join(f"item {r.sku}: {r.status}" + (f" ({r.error})" if r.error else "") for r in blocked)
+        for line, entry in cart:
+            results[line.key] = _held(line, entry, "", why)
+        return [results[l.key] for l in lines]
+    if len(cart) == 1:
+        line = cart[0][0]
+        results[line.key] = _process(line, mapping, account, vendor, store, place, lazy)
+        return [results[l.key] for l in lines]
+    if not cart:
+        return [results[l.key] for l in lines]
+
+    entries = [e for _, e in cart]
+    first = cart[0][0]
+    order = replace(first, buy_qty=sum(l.buy_qty for l, _ in cart), cart_items=len(cart))
+    at = _Steps()
+    at("start Chrome", account.name)
+    session = lazy.get()  # BrowserStartError aborts the whole run
+    page = session.new_page()
+    shot_base = store.screens / f"{_slug(first.order_id)}_cart"
+    stocks = {}
+    added = False
+
+    def all_lines(status, error="", shot="", delivery=None, numbers=None):
+        shared = _share_delivery(delivery, entries) if delivery else [None] * len(cart)
+        for i, (line, entry) in enumerate(cart):
+            number, note = (numbers[i] if numbers else ("", ""))
+            results[line.key] = _result(line, status, entry, stocks.get(line.key, ""), number=number,
+                                        error=note or error, shot=shot if i == 0 else "", delivery=shared[i])
+
+    try:
+        at("clear cart")
+        vendor.clear_cart(page)
+        for i, (line, entry) in enumerate(cart, 1):
+            log.info("    item %d of %d: sku %s qty %s", i, len(cart), line.sku, line.buy_qty)
+            stock, problem = _check_and_add(at, line, entry, vendor, session, page,
+                                            store.screens / f"{_slug(line.order_id)}_{_slug(line.sku)}")
+            stocks[line.key] = stock
+            added = True
+            if problem is not None:
+                results[line.key] = problem
+                why = f"item {line.sku}: {problem.status}" + (f" ({problem.error})" if problem.error else "")
+                for other, oentry in cart:
+                    if other.key != line.key:
+                        results[other.key] = _held(other, oentry, stocks.get(other.key, ""), why)
+                return [results[l.key] for l in lines]
+        at("checkout: shipping address", f"{len(cart)} items, {order.buy_qty} in all")
+        vendor.fill_shipping(page, order)
+        at("checkout: delivery option")
+        delivery = vendor.choose_delivery(page, order) or {}
+        if delivery:
+            log.info("      delivery: %s", delivery.get("reason") or delivery.get("text") or delivery.get("date"))
+        if delivery.get("too_late"):
+            all_lines(R.DELIVERY_TOO_LATE, f"not bought: {delivery['reason']}",
+                      session.screenshot(page, f"{shot_base}_delivery_late.png"), delivery)
+            return [results[l.key] for l in lines]
+        if vendor.reads_checkout_total:
+            at("checkout: read Order Total")
+            delivery["checkout_total"] = vendor.read_checkout_total(page)
+            max_total = _cart_max_total(entries)
+            log.info("      order total: %s (Max Total of the order %s)", delivery["checkout_total"], max_total)
+            problem = _profit_problem(SimpleNamespace(max_total=max_total), delivery)
+            if problem:
+                status = R.FAILED if delivery["checkout_total"] is None else R.LOSS_AFTER_DELIVERY
+                all_lines(status, problem, session.screenshot(page, f"{shot_base}_loss.png"), delivery)
+                return [results[l.key] for l in lines]
+        if not place:
+            log.info("    dry run: stopped before Place your order")
+            all_lines(R.READY, delivery=delivery)
+            return [results[l.key] for l in lines]
+        at("place order")
+        vendor.submit_order(page)
+        at("read order numbers")
+        try:
+            numbers = vendor.read_order_numbers(page, entries)
+        except Exception as e:
+            log.info("      order numbers not read: %s: %s", type(e).__name__, e)
+            numbers = [(None, "")] * len(cart)
+        unread = [i for i, (n, _) in enumerate(numbers) if not n]
+        numbers = [(n, note) if n else ("UNREAD", "order placed but number not read; check the vendor account")
+                   for n, note in numbers]
+        all_lines(R.PURCHASED, delivery=delivery, numbers=numbers,
+                  shot=_shot(session, vendor, page, f"{shot_base}_unread.png") if unread else "")
+        log.info("      order numbers: %s", ", ".join(f"{l.sku}={n}" for (l, _), (n, _) in zip(cart, numbers)))
+        return [results[l.key] for l in lines]
+    except Exception as e:
+        _failed(at, e)
+        all_lines(R.FAILED, f"{type(e).__name__}: {e}"[:300], _shot(session, vendor, page, f"{shot_base}_failed.png"))
+        return [results[l.key] for l in lines]
+    finally:
+        if added and any(results.get(l.key) is None or results[l.key].status not in (R.PURCHASED, R.READY)
+                         for l, _ in cart):
+            try:  # not bought: leave nothing in the purchase account's cart
+                vendor.clear_cart(page)
+            except Exception as e:
+                log.info("      cart not emptied after the stop: %s: %s", type(e).__name__, e)
         try:
             page.close()
         except Exception:

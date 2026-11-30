@@ -52,6 +52,8 @@ class CostwayAU(Vendor):
     place_selectors = ["button.checkout:has-text('Place Order')", "button:has-text('Place Order')",
                        "button:has-text('Pay Now')"]
     order_re = re.compile(r"order\s*(?:number|#|no\.?)\s*(?:is)?\s*:?\s*#?\s*([0-9]{6,}|[A-Z0-9-]{8,})", re.I)
+    # All items of one marketplace order in one cart; Costway gives one order number for it.
+    multi_item_cart = True
 
     def __init__(self, account):
         super().__init__(account)
@@ -107,13 +109,14 @@ class CostwayAU(Vendor):
         goto(page, self.cart_url)
         settle(page)
         self.guard(page)
-        # The cart was emptied before this product was added: it must hold exactly one line now.
+        # The cart was emptied before this order's products were added: it must hold exactly those now.
+        want = int(getattr(line, "cart_items", 1) or 1)
         try:
             lines = page.locator("a.action-delete:visible").count()
         except Exception:
-            lines = 1
-        if lines != 1:
-            raise VendorError(f"cart holds {lines} products instead of 1; not checked out")
+            lines = want
+        if lines != want:
+            raise VendorError(f"cart holds {lines} products instead of {want}; not checked out")
         # Open checkout directly (the cart's "Proceed to Checkout" button is flaky); fall back to the button.
         goto(page, CHECKOUT_URL)
         settle(page, 4000)

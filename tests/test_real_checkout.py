@@ -647,3 +647,28 @@ def test_amazon_deliver_to_window_that_never_opens_stops_after_three_tries(page,
     with pytest.raises(base.VendorError, match="not found after 3 tries"):
         v.open_glow(page)
     assert page.evaluate("sessionStorage.getItem('glowTaps')") == "3"
+
+
+# One checkout of two items that Amazon split into two orders: each item's order found by the ASIN in its link.
+AMZ_THANKS_SPLIT = """<html><body>Order placed, thanks! Your items will arrive in 2 orders.
+<div>Order # 503-5172413-7311817</div><div>Order # 503-0595304-9777401</div></body></html>"""
+AMZ_HISTORY_SPLIT = """<html><body><h1>Your Orders</h1>
+<div class="order-card js-order-card">ORDER PLACED 29 November 2026 DISPATCH TO Ange N ORDER # 503-0595304-9777401
+  <a href="/gp/product/B0AAAAAAA2/ref=ppx_yo_dt_b_asin_title">Garden hose 30m</a></div>
+<div class="order-card js-order-card">ORDER PLACED 29 November 2026 DISPATCH TO Ange N ORDER # 503-5172413-7311817
+  <a href="/dp/B0AAAAAAA1?ref=ppx">Kitchen scale</a></div>
+<div class="order-card js-order-card">ORDER PLACED 2 November 2026 DISPATCH TO Ange N ORDER # 503-9999999-9999999
+  <a href="/dp/B0AAAAAAA1?ref=ppx">Kitchen scale</a></div>
+</body></html>"""
+
+
+def test_amazon_split_order_numbers_matched_to_items(page):
+    from types import SimpleNamespace
+    serve(page, {"/gp/buy/thankyou": AMZ_THANKS_SPLIT, "/gp/css/order-history": AMZ_HISTORY_SPLIT})
+    v = AmazonAU(Account("a", "amazon_au", "au", "Default"))
+    v._ship_name = "Ange N"
+    page.goto("https://www.amazon.com.au/gp/buy/thankyou")
+    page.wait_for_timeout = lambda ms: None
+    got = v.read_order_numbers(page, [SimpleNamespace(url="https://www.amazon.com.au/dp/B0AAAAAAA1"),
+                                      SimpleNamespace(url="https://www.amazon.com.au/dp/B0AAAAAAA2")])
+    assert got == [("503-5172413-7311817", ""), ("503-0595304-9777401", "")]

@@ -631,6 +631,15 @@ class Vendor:
     def read_order_number(self, page):
         return None
 
+    # True: the items of one marketplace order are bought in one cart and one checkout (core.pipeline).
+    multi_item_cart = False
+
+    def read_order_numbers(self, page, entries):
+        """After one checkout of several items: (order number or None, note) for each mapping entry, in order.
+        Default: the vendor gives one order number for the whole cart."""
+        number = self.read_order_number(page)
+        return [(number, "")] * len(entries)
+
     # ---- helpers ---------------------------------------------------------------------
     def confirm_address_shown(self, page, line):
         """Before ordering: the page must show the customer's postcode, house number and street name.
