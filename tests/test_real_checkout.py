@@ -672,3 +672,59 @@ def test_amazon_split_order_numbers_matched_to_items(page):
     got = v.read_order_numbers(page, [SimpleNamespace(url="https://www.amazon.com.au/dp/B0AAAAAAA1"),
                                       SimpleNamespace(url="https://www.amazon.com.au/dp/B0AAAAAAA2")])
     assert got == [("503-5172413-7311817", ""), ("503-0595304-9777401", "")]
+
+
+# "Usually dispatched within 4 to 5 days" (no stock words) with Add to Cart and a quantity list: in stock.
+AMZ_PRODUCT_DISPATCH = """<html><body><span id="productTitle">67 Christmas Ornament</span>
+<div id="availability"><span>Usually dispatched within 4 to 5 days</span></div>
+<select id="quantity" name="quantity">""" + "".join(f'<option value="{i}">{i}</option>' for i in range(1, 98)) + """</select>
+<input id="add-to-cart-button" type="submit" value="Add to cart"></body></html>"""
+
+
+def test_amazon_usually_dispatched_counts_as_in_stock(page):
+    serve(page, {"/dp/B0G29WXGL9": AMZ_PRODUCT_DISPATCH})
+    v = AmazonAU(Account("a", "amazon_au", "au", "Default"))
+    v.open_product(page, "https://www.amazon.com.au/dp/B0G29WXGL9")
+    assert v.read_stock(page) == 97
+
+
+def test_amazon_unavailable_is_not_in_stock(page):
+    serve(page, {"/dp/B0G29WXGL9": AMZ_PRODUCT_DISPATCH.replace(
+        "Usually dispatched within 4 to 5 days", "Currently unavailable. We don't know when or if this item will be back in stock.")})
+    v = AmazonAU(Account("a", "amazon_au", "au", "Default"))
+    v.open_product(page, "https://www.amazon.com.au/dp/B0G29WXGL9")
+    assert v.read_stock(page) == 0
+
+
+def _stepper_cart(page, deletable=True):
+    """A cart drawn with quantity steppers: only a trash button per item (aria-label "Delete <title>")."""
+    state = {"items": 2}
+
+    def handler(route):
+        url = route.request.url
+        if "/cart/delete" in url:
+            if deletable:
+                state["items"] = max(0, state["items"] - 1)
+            return route.fulfill(status=200, content_type="text/html", body="<html><body>ok</body></html>")
+        if "/gp/cart/view.html" in url:
+            rows = "".join(f'<div class="sc-list-item">Item {i} <button aria-label="Delete Item {i}" '
+                           f'onclick="fetch(\'/cart/delete\').then(() => location.reload())">trash</button></div>'
+                           for i in range(state["items"]))
+            body = (f'<html><body><span id="nav-cart-count">{state["items"]}</span>'
+                    f'<div id="sc-active-cart">{rows}</div></body></html>')
+            return route.fulfill(status=200, content_type="text/html", body=body)
+        return route.fulfill(status=404, body="")
+    page.route("**/*", handler)
+    return state
+
+
+def test_amazon_clear_cart_uses_the_trash_buttons(page):
+    state = _stepper_cart(page)
+    AmazonAU(Account("a", "amazon_au", "au", "Default")).clear_cart(page)
+    assert state["items"] == 0
+
+
+def test_amazon_cart_that_does_not_empty_stops_the_order(page):
+    _stepper_cart(page, deletable=False)
+    with pytest.raises(base.VendorError):
+        AmazonAU(Account("a", "amazon_au", "au", "Default")).clear_cart(page)

@@ -310,3 +310,23 @@ def test_amazon_shipment_too_late_buys_none():
     page = ShipmentsPage([_row(0, "s1", "Friday 4 Dec FREE", True), _row(1, "s2", "Friday 18 Dec FREE", True)])
     got = _amazon().choose_delivery(page, None, today=TODAY)
     assert got["too_late"] and got["reason"].startswith("shipment 2 of 2")
+
+
+# ---- Amazon: "Deliver to this address" gone after the address is ticked ---------------------------------
+def test_amazon_deliver_here_gone_after_ticking_is_not_an_error(monkeypatch):
+    class Gone:
+        def click(self, timeout=None):
+            raise TimeoutError("waiting for locator")
+
+    seen = []
+
+    def fake_first_visible(page, selectors, timeout=2500):
+        if selectors is amz.DELIVER_HERE:
+            seen.append(1)
+            return Gone() if len(seen) == 1 else None   # there when looked for, gone at the click
+        return None
+
+    monkeypatch.setattr(amz, "first_visible", fake_first_visible)
+    monkeypatch.setattr(amz.Amazon, "select_customer_address", staticmethod(lambda page, line: True))
+    _amazon().deliver_to_customer(SimpleNamespace(url=""), SimpleNamespace())
+    assert len(seen) == 2

@@ -8,6 +8,7 @@ from decimal import Decimal
 from core import delivery as dl
 from core.address import split_name
 from core.price import parse_price
+from core.stock import IN_STOCK_NO_NUMBER, parse_stock
 from .base import (goto, click_loc, scroll_to, type_into, Vendor, VendorError, body_text, choose_state, click_optional,
                    click_required, fill_field,
                    address_keys, find_required, first_visible, page_buttons, settle, wait_visible)
@@ -24,7 +25,10 @@ class Amazon(Vendor):
                        "#apex_desktop .a-price .a-offscreen", "#price_inside_buybox", "#priceblock_ourprice"]
     qty_selectors = ["select#quantity", "#quantity"]
     add_selectors = ["#add-to-cart-button", "input[name='submit.add-to-cart']"]
-    cart_remove = ["input[value='Delete']", "span[data-action='delete'] input", "input[data-action='delete']"]
+    # "Delete" under each item; carts drawn with a quantity stepper may only show its trash button.
+    cart_remove = ["input[value='Delete']", "input[name^='submit.delete-active']", "span[data-action='delete-active'] input",
+                   "span[data-action='delete'] input", "input[data-action='delete']",
+                   "#sc-active-cart button[aria-label^='Delete ' i]", "#sc-active-cart button[aria-label^='Remove ' i]"]
     order_re = re.compile(r"\b\d{3}-\d{7}-\d{7}\b")
     place_selectors = ["input[name='placeYourOrder1']", "#placeOrder input", "#placeOrder", "#submitOrderButtonId input",
                        "#bottomSubmitOrderButtonId input", "span.a-button:has-text('Place your order') input.a-button-input",
@@ -36,6 +40,34 @@ class Amazon(Vendor):
     @property
     def cart_url(self):
         return self.base + "/gp/cart/view.html"
+
+    def read_stock(self, page):
+        """"In stock" / "Only 3 left" as usual. Amazon also sells items shown only as "Usually dispatched within
+        4 to 5 days" (no stock words): those count as in stock when Add to Cart is there, up to the largest
+        quantity Amazon lets you pick."""
+        n = super().read_stock(page)
+        if n is not None:
+            return n
+        text = _availability_text(page)
+        if parse_stock(text) == 0 or first_visible(page, self.add_selectors, 1500) is None:
+            return None
+        most = _max_quantity(page)
+        if DISPATCH_RE.search(text):
+            log.info("      availability %r: in stock (quantity list up to %s)", text[:60], most or "-")
+            return most or IN_STOCK_NO_NUMBER
+        if not text.strip() and most:
+            log.info("      no availability text; Add to Cart and a quantity list up to %d", most)
+            return most
+        return None
+
+    def clear_cart(self, page):
+        """Empty the cart, then check Amazon's own cart count (top of the page) is 0. A cart Amazon draws
+        differently (no Delete button the bot knows) is not taken for empty: the order stops instead."""
+        super().clear_cart(page)
+        count = _cart_count(page)
+        if count:
+            raise VendorError(f"Amazon's cart still holds {count} item(s) after emptying it; nothing added or bought "
+                              "(empty the purchase account's cart by hand)")
 
     def fill_shipping(self, page, line):
         goto(page, self.cart_url)
@@ -171,7 +203,22 @@ class Amazon(Vendor):
             raise VendorError("the customer's address is not in Amazon's address list; not ordered; "
                               "list shows: " + _address_list(page))
         log.info("      click Deliver to this address")
-        click_optional(page, DELIVER_HERE, 4000)
+        loc = first_visible(page, DELIVER_HERE, 4000)
+        if loc is None:
+            return  # Amazon moved on when the address was ticked
+        try:
+            loc.click(timeout=5000)
+        except Exception as e:
+            if first_visible(page, DELIVER_HERE, 1000) is None:
+                log.info("      Deliver to this address is gone: the page moved on")
+                return
+            log.info("      Deliver to this address not clicked (%s); clicking it from the page",
+                     str(e).splitlines()[0][:100])
+            try:
+                loc.evaluate("el => el.click()", timeout=3000)
+            except Exception:
+                pass  # address_to_review looks at the page again
+        settle(page)
 
     def recover_checkout_error(self, page, line):
         """Amazon's own "Something went wrong" checkout page (/gp/buy/.../error.html, no buttons) comes and goes.
@@ -651,6 +698,44 @@ def _delivery_rows(page):
         return page.evaluate(_DELIVERY_ROWS_JS) or []
     except Exception:
         return []
+
+
+# "Usually dispatched within 4 to 5 days" / "Usually ships within 6 to 10 days": sold, no stock words.
+DISPATCH_RE = re.compile(r"\b(?:usually\s+)?(?:dispatched|dispatches|ships|shipped)\s+within\b", re.I)
+
+
+def _availability_text(page):
+    for sel in ("#availability", "#availabilityInsideBuyBox_feature_div"):
+        try:
+            if page.locator(sel).count():
+                return " ".join((page.locator(sel).first.inner_text(timeout=2000) or "").split())
+        except Exception:
+            continue
+    return ""
+
+
+_MAX_QTY_JS = r"""() => { const s = document.querySelector('select#quantity, select[name=quantity]');
+  if (!s) return 0; return Math.max(0, ...[...s.options].map(o => parseInt(o.value, 10) || 0)); }"""
+
+
+def _max_quantity(page):
+    """The largest quantity in Amazon's quantity list (0 when there is none)."""
+    try:
+        return int(page.evaluate(_MAX_QTY_JS) or 0)
+    except Exception:
+        return 0
+
+
+def _cart_count(page):
+    """Amazon's cart count at the top of the page (0 when not shown)."""
+    try:
+        if not page.locator("#nav-cart-count").count():
+            return 0
+        text = page.locator("#nav-cart-count").first.inner_text(timeout=2000)
+    except Exception:
+        return 0
+    m = re.search(r"\d+", text or "")
+    return int(m.group(0)) if m else 0
 
 
 def _delivery_groups(page, today):
