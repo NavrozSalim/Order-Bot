@@ -161,6 +161,45 @@ def costway_pages():
             "au.costway.com/checkout/": COSTWAY_CHECKOUT}
 
 
+ORDERS_HEAD = ("<html><body><h1>My Orders</h1><table id='my-orders-table'><tr><th>Order #</th><th>Date</th>"
+               "<th>Ship To</th><th>Order Total</th><th>Status</th></tr>")
+
+
+def order_row(number, name, date="4/12/2026"):
+    return f"<tr><td>{number}</td><td>{date}</td><td>{name}</td><td>$625.08</td><td>Processing</td></tr>"
+
+
+OLD_ROWS = order_row("AU000469713", "Mia Chen", "1/12/2026") + order_row("AU000469700", "Jo-anne Pickering", "30/11/2026")
+ORDERS_BEFORE = ORDERS_HEAD + OLD_ROWS + "</table></body></html>"
+ORDERS_AFTER = ORDERS_HEAD + order_row("AU000500777", "Emily Russo") + OLD_ROWS + "</table></body></html>"
+ORDERS_AFTER_TWO = (ORDERS_HEAD + order_row("AU000500778", "Someone Else") + order_row("AU000500777", "Emily Russo")
+                    + OLD_ROWS + "</table></body></html>")
+WENT_WRONG_CHECKOUT = COSTWAY_CHECKOUT.replace(
+    "location.href = 'https://au.costway.com/checkout/onepage/success/';",
+    "const e = document.getElementById('payerr'); e.innerText = 'Something went wrong. Please try again later.'; "
+    "e.style.display = 'block';")
+
+
+def serve_costway(page, pages, lists=(ORDERS_BEFORE,)):
+    """Like serve, for the whole browser context (My Orders opens in a new tab). My Orders answers from ``lists``
+    in turn (the last one repeats): the list before paying first, then what it shows after the order is made."""
+    keys = sorted(pages, key=len, reverse=True)
+    calls = {"orders": 0}
+
+    def handler(route):
+        url = route.request.url
+        if "/sales/order/history" in url:
+            body = lists[min(calls["orders"], len(lists) - 1)]
+            calls["orders"] += 1
+            return route.fulfill(status=200, content_type="text/html", body=body)
+        for k in keys:
+            if k in url:
+                return route.fulfill(status=200, content_type="text/html", body=pages[k])
+        return route.fulfill(status=404, content_type="text/html", body="<html><body>not found</body></html>")
+    page.context.route("**/*", handler)
+    return calls
+
+
 def card_env(monkeypatch, **over):
     for k, v in {**CARD_ENV, **over}.items():
         monkeypatch.setenv(k, v)
@@ -168,7 +207,7 @@ def card_env(monkeypatch, **over):
 
 def test_costway_card_checkout_end_to_end(page, monkeypatch):
     card_env(monkeypatch)
-    serve(page, costway_pages())
+    serve_costway(page, costway_pages())
     v = cw.CostwayAU(Account("c", "costway_au", "au", "Profile 1"))
     v.fill_shipping(page, Line())  # dry run stops here: nothing typed into the card boxes
     assert "#payment" in page.url and page.is_checked("#cc") and not page.is_checked("#paypal_express")
@@ -196,7 +235,7 @@ def test_costway_without_card_set_stops_before_paying(page, monkeypatch):
 def test_costway_refused_card_is_not_recorded_and_boxes_are_emptied(page, monkeypatch):
     card_env(monkeypatch, ORDERBOT_CARD_NUMBER="4000000000000002")
     monkeypatch.setattr(cw, "PLACE_WAIT_SECONDS", 10)
-    serve(page, costway_pages())
+    serve_costway(page, costway_pages())
     v = cw.CostwayAU(Account("c", "costway_au", "au", "Profile 1"))
     v.fill_shipping(page, Line())
     with pytest.raises(base.VendorError, match="refused the card"):
@@ -728,3 +767,66 @@ def test_amazon_cart_that_does_not_empty_stops_the_order(page):
     _stepper_cart(page, deletable=False)
     with pytest.raises(base.VendorError):
         AmazonAU(Account("a", "amazon_au", "au", "Default")).clear_cart(page)
+
+
+def placed_with_error_page(page, monkeypatch, lists, **pages):
+    card_env(monkeypatch)
+    monkeypatch.setattr(cw, "PLACE_WAIT_SECONDS", 20)
+    serve_costway(page, {**costway_pages(), "au.costway.com/checkout/": WENT_WRONG_CHECKOUT, **pages}, lists)
+    v = cw.CostwayAU(Account("c", "costway_au", "au", "Profile 1"))
+    v.fill_shipping(page, Line())
+    v.submit_order(page)
+    return v
+
+
+def test_costway_something_went_wrong_after_place_order_reads_the_new_order(page, monkeypatch):
+    """Costway made the order but showed "Something went wrong": the number is the one new in My Orders."""
+    v = placed_with_error_page(page, monkeypatch, (ORDERS_BEFORE, ORDERS_AFTER))
+    assert "success" not in page.url and "/checkout" in page.url
+    assert page.frame_locator("#cardframe").locator("#n").input_value() == ""  # card boxes emptied
+    assert v.read_order_number(page) == "AU000500777"
+    assert len(page.context.pages) == 1  # the My Orders tab was closed again
+
+
+def test_costway_new_order_that_shows_up_late_is_waited_for(page, monkeypatch):
+    v = placed_with_error_page(page, monkeypatch, (ORDERS_BEFORE, ORDERS_BEFORE, ORDERS_AFTER))
+    assert v.find_new_order(page, looks=3, wait_s=0.2) == "AU000500777"
+
+
+def test_costway_two_new_orders_picks_the_customers_one(page, monkeypatch):
+    v = placed_with_error_page(page, monkeypatch, (ORDERS_BEFORE, ORDERS_AFTER_TWO))
+    assert v.read_order_number(page) == "AU000500777"
+
+
+def test_costway_no_new_order_stays_unread(page, monkeypatch):
+    v = placed_with_error_page(page, monkeypatch, (ORDERS_BEFORE,))
+    assert v.find_new_order(page, looks=2, wait_s=0.2) is None
+
+
+def test_costway_my_orders_not_read_before_paying_stays_unread(page, monkeypatch):
+    v = placed_with_error_page(page, monkeypatch, ("<html><body>Please try later</body></html>", ORDERS_AFTER))
+    assert v._known_orders is None
+    assert v.read_order_number(page) is None
+
+
+def test_costway_recheck_order_id_reads_my_orders(page, monkeypatch):
+    serve_costway(page, costway_pages(), (ORDERS_AFTER,))
+    v = cw.CostwayAU(Account("c", "costway_au", "au", "Profile 1"))
+    assert v.find_order_number(page, Line()) == "AU000500777"
+    assert v.lookup_opens_product is False
+
+
+def test_costway_recheck_with_two_orders_for_the_customer_is_not_guessed(page):
+    twice = ORDERS_HEAD + order_row("AU000500777", "Emily Russo") + order_row("AU000500700", "Emily Russo") + "</table></body></html>"
+    serve_costway(page, costway_pages(), (twice,))
+    v = cw.CostwayAU(Account("c", "costway_au", "au", "Profile 1"))
+    with pytest.raises(base.VendorError, match="2 Costway orders are for Emily Russo"):
+        v.find_order_number(page, Line())
+
+
+def test_costway_recheck_signed_out_asks_to_sign_in(page):
+    serve_costway(page, {**costway_pages(), "/sales/order/history": ""}, ("<html><script>location.replace("
+                  "'https://au.costway.com/customer/account/login/')</script></html>",))
+    v = cw.CostwayAU(Account("c", "costway_au", "au", "Profile 1"))
+    with pytest.raises(base.VendorError, match="could not be read"):
+        v.find_order_number(page, Line())

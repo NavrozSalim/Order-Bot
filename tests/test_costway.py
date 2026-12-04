@@ -224,3 +224,27 @@ def test_no_customer_address_stops(monkeypatch):
     page = AddrPage([("Me 1 Home Rd Sydney 2150", True)])
     with pytest.raises(VendorError, match="not the selected delivery address"):
         vendor().check_selected_address(page, Line())
+
+
+def test_my_orders_new_order_is_the_one_not_known_before():
+    from vendors import costway_orders as co
+    rows = [{"number": "AU3", "text": "AU3 Emily Russo"}, {"number": "AU2", "text": "AU2 Mia Chen"},
+            {"number": "AU1", "text": "AU1 Jo Smith"}]
+    assert co.pick_new_order(rows, {"AU1", "AU2"}, "Emily Russo") == ("AU3", "")
+    assert co.pick_new_order(rows, {"AU1", "AU2", "AU3"}, "Emily Russo")[0] is None
+    assert co.pick_new_order(rows, set(), "Emily Russo")[0] is None  # nothing known before: never guess
+    two = [{"number": "AU4", "text": "AU4 Someone Else"}] + rows
+    assert co.pick_new_order(two, {"AU1", "AU2"}, "Emily Russo") == ("AU3", "")
+    both = [{"number": "AU4", "text": "AU4 Emily Russo"}] + rows
+    number, note = co.pick_new_order(both, {"AU1", "AU2"}, "Emily Russo")
+    assert number is None and "cannot tell" in note
+
+
+def test_my_orders_customer_match_ignores_order_case_and_middle_names():
+    from vendors import costway_orders as co
+    assert co.row_has_name("AU1 4/12/2026 CHAPMAN paul QLD Cricket $625", "QLD Cricket Paul Chapman")
+    assert not co.row_has_name("AU1 Paul Smith", "Paul Chapman")
+    rows = [{"number": "AU9", "text": "AU9 Paul Chapman Patio Zero Gravity Lounge Chair"},
+            {"number": "AU8", "text": "AU8 Paul Chapman Garden Table"}]
+    assert co.pick_order_for_customer(rows, "Paul Chapman", "Patio Zero Gravity Lounge Chair")[0] == "AU9"
+    assert co.pick_order_for_customer(rows, "Paul Chapman")[0] is None

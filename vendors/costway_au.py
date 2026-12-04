@@ -25,6 +25,7 @@ from core.address import split_name
 from core.attention import notify
 from core.card import CardError, load_card
 from core.stock import IN_STOCK_NO_NUMBER
+from . import costway_orders as co
 from .base import (goto, ChallengeError, Vendor, VendorError, body_text, click_loc, choose_state, click_optional, click_required, fill_field,
                    first_visible, settle)
 
@@ -54,6 +55,7 @@ class CostwayAU(Vendor):
     order_re = re.compile(r"order\s*(?:number|#|no\.?)\s*(?:is)?\s*:?\s*#?\s*([0-9]{6,}|[A-Z0-9-]{8,})", re.I)
     # All items of one marketplace order in one cart; Costway gives one order number for it.
     multi_item_cart = True
+    lookup_opens_product = False  # Recheck order ID reads Costway's My Orders list, not the product page
 
     def __init__(self, account):
         super().__init__(account)
@@ -104,7 +106,12 @@ class CostwayAU(Vendor):
         if vendor_sku.casefold() not in (html or "").casefold():
             raise VendorError(f"vendor SKU {vendor_sku!r} not found on product page")
 
+    def open_product(self, page, url):
+        super().open_product(page, re.sub(r"^http://", "https://", url or "", flags=re.I))
+
     def fill_shipping(self, page, line):
+        self._ship_name, self._title = line.ship_name, getattr(line, "title", "")
+        self._known_orders = None
         self.card_on_page = False
         goto(page, self.cart_url)
         settle(page)
@@ -385,6 +392,10 @@ class CostwayAU(Vendor):
             card = load_card()
         except CardError as e:
             raise VendorError(f"{e}; nothing paid") from None
+        rows = self.list_orders(page)
+        self._known_orders = {r["number"] for r in rows} if rows else None
+        log.info("      My Orders before paying: %s", f"{len(rows)} order(s) known" if rows else
+                 "not read (the order number then comes from the thank-you page only)")
         try:
             self.type_card(page, card)
             btn = first_visible(page, PLACE_ORDER, 10000)
@@ -409,6 +420,10 @@ class CostwayAU(Vendor):
             if CARD_REFUSED_RE.search(text) and "/checkout" in url:
                 refused = CARD_REFUSED_RE.search(text).group(0)
                 break
+            if co.WENT_WRONG_RE.search(text):
+                log.info("      Costway shows 'Something went wrong' after Place Order; the order may still have "
+                         "been made: looking in My Orders")
+                break
             if not told and BANK_CHECK_RE.search(text):
                 notify("Costway card payment: the bank asks to confirm it (3-D Secure) on the laptop")
                 told = True
@@ -425,9 +440,78 @@ class CostwayAU(Vendor):
                               "before pressing Process again")
 
     def read_order_number(self, page):
+        """The thank-you page's order number; when it is not there ("Something went wrong" although the order was
+        made), the order that is new in My Orders."""
         target = getattr(self, "_done_page", None) or page
         m = self.order_re.search(body_text(target))
-        return m.group(1) if m else None
+        if m:
+            return m.group(1)
+        return self.find_new_order(page)
+
+    # ---- My Orders ---------------------------------------------------------------------------------------
+    def list_orders(self, page, tries=3):
+        """[{number, text}] from Costway My Orders, read in a new tab so the checkout page stays as it is.
+        None when the list could not be read (signed out, page did not load)."""
+        ctx = getattr(page, "context", None)
+        tab = None
+        try:
+            tab = ctx.new_page() if ctx is not None else None
+        except Exception:
+            tab = None
+        view = tab or page
+        try:
+            for url in co.ORDER_LIST_URLS:
+                goto(view, url)
+                settle(view, 1500)
+                if co.SIGN_IN_URL_RE.search(view.url or ""):
+                    log.info("      My Orders: Costway asks to sign in")
+                    return None
+                for _ in range(tries):
+                    rows = view.evaluate(co.ORDER_ROWS_JS, co.ORDER_NUMBER_PATTERN) or []
+                    if rows:
+                        return rows
+                    view.wait_for_timeout(2000)
+            return []
+        except Exception as e:
+            log.info("      My Orders not read: %s: %s", type(e).__name__, str(e)[:120])
+            return None
+        finally:
+            if tab is not None:
+                try:
+                    tab.close()
+                except Exception:
+                    pass
+
+    def find_new_order(self, page, looks=5, wait_s=6):
+        """The order that was not in My Orders before paying. A new order can take a few seconds to show."""
+        if not getattr(self, "_known_orders", None):
+            log.info("      order number not read: My Orders was not read before paying")
+            return None
+        note = ""
+        for i in range(looks):
+            rows = self.list_orders(page)
+            number, note = co.pick_new_order(rows, self._known_orders, getattr(self, "_ship_name", ""))
+            if number:
+                log.info("      order number from My Orders: %s", number)
+                return number
+            if "cannot tell" in note:
+                break
+            try:
+                page.wait_for_timeout(wait_s * 1000)
+            except Exception:
+                break
+        log.info("      order number not read from My Orders: %s", note)
+        return None
+
+    def find_order_number(self, page, line):
+        """Recheck order ID: the order of this customer (and product) in My Orders."""
+        rows = self.list_orders(page)
+        if rows is None:
+            raise VendorError("Costway My Orders could not be read (signed out?); sign in with open_profile.py")
+        number, note = co.pick_order_for_customer(rows, line.ship_name, getattr(line, "title", ""))
+        if not number:
+            raise VendorError(note)
+        return number
 
 
 NEW_ADDRESS_SAVE = [".modal-popup._show button.action-save-address", ".modal-popup._show button:has-text('Ship here')",

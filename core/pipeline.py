@@ -182,8 +182,9 @@ def _lookup(line, mapping, vendor, lazy):
     session = lazy.get()
     page = session.new_page()
     try:
-        at("open product", entry.url)
-        vendor.open_product(page, entry.url)
+        if getattr(vendor, "lookup_opens_product", True):
+            at("open product", entry.url)
+            vendor.open_product(page, entry.url)
         at("find the order in the vendor's order list")
         number = vendor.find_order_number(page, line)
         if number:
