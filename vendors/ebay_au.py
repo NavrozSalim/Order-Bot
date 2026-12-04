@@ -1,12 +1,55 @@
-from core import ebay_rates
+"""eBay AU: Buy It Now, the customer's address, postage within 7 days, PayPal with the American Express card.
 
-from .base import VendorError
+1. Product page: the item's postage calculator is asked about the customer's postcode (it must post there), stock,
+   price and quantity are read / set as for every vendor, then **Buy It Now**.
+2. Checkout, "Send to": **Change** -> **Add a new address** -> the customer's name, street, suburb, state,
+   postcode and phone; "Save as primary address" is unticked (the account's own address stays primary; the
+   billing address is the one saved on the account) -> **Add**.
+3. "Review order": the quantity must be the order's ("Item (N)"); postage: the free option arriving within
+   ``DELIVERY_DAYS`` days, else the cheapest one within them; none within them: not bought (delivery too late).
+   The last day of a range counts ("Get it by 9 - 11 Dec" -> 11 Dec).
+4. "Order total" (item + postage) must be within the order's Max Total, or nothing is bought (core.pipeline).
+5. Only with --place: **PayPal** -> **Pay with PayPal** -> in PayPal the **American Express** card -> **Pay**; the
+   order number is read from eBay's success page. A PayPal sign-in or security check waits for the person at the
+   laptop ("Action needed"); the bot never types a password.
+
+Human pace: the page helpers wait for every page, pause between steps, move to a button before clicking and type
+key by key; there is a longer pause before Pay. Nothing here hides that the browser is automated.
+"""
+import logging
+import re
+import time
+from datetime import date
+
+from core import delivery as dl
+from core import ebay_rates
+from core.address import split_name
+from core.attention import wait_for_human
+from core.price import parse_price
+from .base import (ChallengeError, VendorError, address_keys, body_text, choose_state, click_loc, click_optional,
+                   fill_field, first_visible, pause, settle)
 from .ebay import Ebay
+
+log = logging.getLogger("orderbot")
+
+DELIVERY_DAYS = 7
+CHECKOUT_WAIT_MS = 30000
+PAYPAL_WAIT_SECONDS = 90
+SUCCESS_WAIT_SECONDS = 150
+CARD_WANTED = r"american\s*express|\bamex\b"
 
 
 class EbayAU(Ebay):
     name = "ebay_au"
     region = "au"
+    reads_checkout_total = True
+    qty_selectors = ["#qtyInput", "#qtyTextBox", "input[name='quantity']", "[data-testid='x-quantity'] input",
+                     "input.x-quantity__input"]
+    # Exact "Buy It Now" only: "Buy now, pay later may be available" sits right above it.
+    add_selectors = ["a#binBtn_btn", "a#binBtn_btn_1", "[data-testid='x-bin-action'] a",
+                     "[data-testid='x-bin-action'] button", "a:text-is('Buy It Now')", "button:text-is('Buy It Now')",
+                     "span:text-is('Buy It Now')"]
+    order_re = re.compile(r"\b\d{2}-\d{5}-\d{5}\b")
 
     def set_delivery_postcode(self, page, line):
         """Ask the item's postage calculator about the customer's postcode; stop when it doesn't post there.
@@ -25,3 +68,463 @@ class EbayAU(Ebay):
         self.postage = ebay_rates.parse_rates(data) if data else None
         if self.postage and self.postage["status"] == ebay_rates.NO_DELIVERY:
             raise VendorError(f"eBay item does not post to {line.postcode}: {self.postage['text'][:160]}")
+
+    # ---- checkout: Send to ---------------------------------------------------------------------------------
+    def fill_shipping(self, page, line):
+        if first_visible(page, CHECKOUT_READY, CHECKOUT_WAIT_MS) is None:
+            self.guard(page)
+            if first_visible(page, CHECKOUT_READY, 10000) is None:
+                raise VendorError("eBay checkout did not open after Buy It Now; " + _where(page))
+        self.guard(page)
+        if self.send_to_is_customer(page, line):
+            log.info("      Send to already shows the customer's address")
+        else:
+            self.add_customer_address(page, line)
+        if not self.send_to_is_customer(page, line):
+            raise VendorError("the customer's address is not the Send to address; not ordered; Send to shows: "
+                              + self.send_to_text(page)[:200])
+
+    def send_to_text(self, page):
+        try:
+            return page.evaluate(_SEND_TO_JS) or ""
+        except Exception:
+            return ""
+
+    def send_to_is_customer(self, page, line):
+        """The Send to box (closed, one address) shows the customer's postcode, house number and street."""
+        words = re.findall(r"[a-z0-9]+", self.send_to_text(page).lower())
+        if "select" in words or words.count("edit") > 1:  # the list of addresses is open: not decided yet
+            return False
+        text = " " + " ".join(words) + " "
+        keys = address_keys(line)
+        return bool(keys) and all(f" {part.lower()} " in text for _, part in keys)
+
+    def add_customer_address(self, page, line):
+        log.info("      Send to: Change")
+        if not self._click_in_send_to(page, "Change"):
+            raise VendorError("'Change' not found under Send to; not ordered; " + _where(page))
+        settle(page, 1200)
+        log.info("      Send to: Add a new address")
+        if not self._click_in_send_to(page, "Add a new address"):
+            raise VendorError("'Add a new address' not found; not ordered; " + _where(page))
+        settle(page, 1200)
+        if first_visible(page, FIRST_NAME, 10000) is None:
+            raise VendorError("the new address form did not open; not ordered; " + _where(page))
+        first, last = split_name(line.ship_name)
+        fill_field(page, FIRST_NAME, first, "first name")
+        fill_field(page, LAST_NAME, last or first, "last name")
+        fill_field(page, STREET_1, line.address1, "street address")
+        fill_field(page, STREET_2, line.address2, "street address 2", required=False)
+        fill_field(page, SUBURB, line.city, "suburb")
+        choose_state(page, STATE, line)
+        fill_field(page, POSTCODE, line.postcode, "postcode")
+        fill_field(page, PHONE, _phone(line.phone), "phone")
+        try:
+            state = page.evaluate(_UNTICK_PRIMARY_JS)
+        except Exception:
+            state = ""
+        if state == "stuck":
+            raise VendorError("could not untick 'Save as primary address'; not ordered")
+        log.info("      Save as primary address: %s", "unticked" if state in ("unticked", "already") else "not shown")
+        pause(page)
+        add = first_visible(page, ADD_ADDRESS, 5000)
+        if add is None:
+            raise VendorError("'Add' button of the address form not found; not ordered; " + _where(page))
+        log.info("      click Add")
+        click_loc(page, add)
+        for _ in range(20):
+            settle(page, 800)
+            if first_visible(page, FIRST_NAME, 300) is None:
+                break
+            click_optional(page, KEEP_ENTERED, 800)  # eBay suggests a corrected address: keep the customer's
+        else:
+            problems = _form_alerts(page)
+            raise VendorError("the address was not added" + (f"; eBay says: {problems}" if problems else "")
+                              + "; not ordered")
+        if not self.send_to_is_customer(page, line):  # still on the list of addresses: select the customer's
+            try:
+                picked = page.evaluate(_SELECT_CUSTOMER_JS, [part.lower() for _, part in address_keys(line)])
+            except Exception:
+                picked = False
+            if picked:
+                settle(page, 1500)
+
+    def _click_in_send_to(self, page, text):
+        try:
+            found = page.evaluate(_MARK_IN_SEND_TO_JS, text)
+        except Exception:
+            found = False
+        if not found:
+            return False
+        click_loc(page, page.locator("[data-orderbot-click]").first)
+        return True
+
+    # ---- Review order: quantity, postage ------------------------------------------------------------------
+    def choose_delivery(self, page, line, today=None):
+        """Quantity check, then the postage option by the 7-day rule (free first, else the cheapest)."""
+        today = today or date.today()
+        self.check_item_count(page, line)
+        options = dl.parse_options(self.postage_rows(page), today)
+        if not options:
+            text = self.review_text(page)
+            when = dl.arrival_date(text, today)
+            if when is None:
+                raise VendorError("no delivery date found at eBay checkout; not bought (the 7-day limit could not "
+                                  "be checked); " + _where(page))
+            options = [dl.Option(-1, text[:200], when, dl.option_fee(text), True)]
+        choice = dl.choose(options, today, limits=(DELIVERY_DAYS,))
+        if choice.option is None:
+            return {"too_late": True, "reason": choice.reason, "text": options[0].text}
+        opt = choice.option
+        if not opt.checked and opt.index >= 0:
+            log.info("      postage: pick %s", opt.text[:80])
+            radio = page.locator("input[type=radio]").nth(opt.index)
+            try:
+                radio.check(timeout=4000)
+            except Exception:
+                radio.evaluate("r => r.click()")
+            settle(page, 2000)
+            again = dl.parse_options(self.postage_rows(page), today)
+            now = next((o for o in again if o.text == opt.text), None)
+            if now is None or not now.checked:
+                raise VendorError(f"could not select the postage option {opt.text[:80]!r}; not bought")
+        log.info("      postage: %s", opt.text[:100])
+        fee = opt.fee if opt.fee is not None else 0
+        return {"date": opt.date, "days": opt.days(today), "fee": fee, "text": opt.text}
+
+    def postage_rows(self, page):
+        try:
+            return page.evaluate(_POSTAGE_ROWS_JS) or []
+        except Exception:
+            return []
+
+    def review_text(self, page):
+        try:
+            return page.evaluate(_REVIEW_TEXT_JS) or ""
+        except Exception:
+            return ""
+
+    @staticmethod
+    def check_item_count(page, line):
+        """The order summary's "Item (N)" must be the order's quantity."""
+        want = int(getattr(line, "buy_qty", 0) or 0)
+        m = ITEM_COUNT_RE.search(body_text(page))
+        if want <= 0 or not m:
+            return
+        got = int(m.group(1))
+        log.info("      order summary: %d item(s), order quantity %d", got, want)
+        if got != want:
+            raise VendorError(f"eBay checkout has {got} item(s) but this order is for {want}; not bought")
+
+    def read_checkout_total(self, page):
+        m = ORDER_TOTAL_RE.search(body_text(page))
+        return parse_price(m.group(1)) if m else None
+
+    # ---- payment: PayPal, American Express, Pay -------------------------------------------------------------
+    def submit_order(self, page):
+        """Only with --place: PayPal -> Pay with PayPal -> American Express -> Pay -> eBay's success page.
+
+        Anything wrong before the Pay click stops the line with nothing paid. After the Pay click nothing is
+        raised: the line is recorded as purchased (with the number, or UNREAD) so it can never be bought twice.
+        """
+        self._done_page = page
+        log.info("      payment: PayPal")
+        try:
+            picked = page.evaluate(_PICK_PAYPAL_JS)
+        except Exception:
+            picked = False
+        if not picked:
+            raise VendorError("payment option 'PayPal' not found; nothing paid; " + _where(page))
+        settle(page, 1500)
+        go = first_visible(page, PAY_WITH_PAYPAL, 15000)
+        if go is None:
+            raise VendorError("'Pay with PayPal' not shown after choosing PayPal; nothing paid; " + _where(page))
+        pause(page, 800, 1800)
+        ctx = page.context
+        before = list(ctx.pages)
+        log.info("      click Pay with PayPal")
+        click_loc(page, go)
+        pp = _wait_for_page(ctx, before, page, lambda u: "paypal.com" in u, 60)
+        if pp is None:
+            raise VendorError("PayPal did not open after 'Pay with PayPal'; nothing paid; " + _where(page))
+        settle(pp, 2500)
+        self.paypal_signed_in(pp)
+        self.choose_card(pp)
+        pay = _wait_for_pay_button(pp, PAYPAL_WAIT_SECONDS)
+        if pay is None:
+            raise VendorError(f"PayPal 'Pay' button not shown within {PAYPAL_WAIT_SECONDS}s; nothing paid; "
+                              + _where(pp))
+        pause(pp, 1500, 3500)  # a person reads the amount before paying
+        log.info("      click Pay (PayPal)")
+        click_loc(pp, pay)  # ---- money moves from here on: never raise below this line
+        try:
+            self._done_page = self.wait_for_success(ctx, page) or page
+        except Exception as e:
+            log.info("      after Pay: %s: %s", type(e).__name__, str(e)[:150])
+
+    def paypal_signed_in(self, pp):
+        """A PayPal sign-in or security check: the person at the laptop does it; the bot never types a password."""
+        def blocked():
+            try:
+                return (pp.locator("input[type=password]:visible").count() > 0
+                        or bool(PAYPAL_CHECK_RE.search(body_text(pp))))
+            except Exception:
+                return False
+        for _ in range(3):  # PayPal may show its login form for a moment while it loads
+            if not blocked():
+                return
+            pp.wait_for_timeout(2000)
+        if wait_for_human(pp, "PayPal asks to sign in or for a security check (eBay AU profile)", blocked):
+            settle(pp, 2000)
+            return
+        raise ChallengeError("PayPal asks to sign in; nobody signed in on the laptop in time (nothing paid)")
+
+    def choose_card(self, pp):
+        """Tick the American Express card in PayPal's "Pay with" list (opening the full list when it is folded)."""
+        for _ in range(3):
+            for frame in (getattr(pp, "frames", None) or [pp]):
+                try:
+                    state = frame.evaluate(_PICK_CARD_JS, CARD_WANTED)
+                except Exception:
+                    state = ""
+                if state == "clicked":
+                    settle(pp, 1500)
+                    try:
+                        state = frame.evaluate(_PICK_CARD_JS, CARD_WANTED)
+                    except Exception:
+                        state = ""
+                if state == "checked":
+                    log.info("      PayPal: American Express")
+                    return
+            if not click_optional(pp, SHOW_ALL_METHODS, 2000):
+                pp.wait_for_timeout(2000)
+        raise VendorError("the American Express card is not in PayPal's 'Pay with' list (or could not be ticked); "
+                          "nothing paid")
+
+    def wait_for_success(self, ctx, page):
+        """After Pay: back on eBay, its success page (the PayPal window closes)."""
+        end = time.monotonic() + SUCCESS_WAIT_SECONDS
+        while time.monotonic() < end:
+            for p in [page] + [x for x in getattr(ctx, "pages", []) if x is not page]:
+                try:
+                    url = (p.url or "").lower()
+                except Exception:
+                    continue
+                if "ebay.com.au" not in url:
+                    continue
+                text = body_text(p)
+                if SUCCESS_RE.search(text) and self.order_re.search(text):
+                    settle(p, 1000)
+                    log.info("      eBay success page")
+                    return p
+            try:
+                page.wait_for_timeout(2000)
+            except Exception:
+                break
+        log.info("      eBay success page not seen within %ds", SUCCESS_WAIT_SECONDS)
+        return None
+
+    def read_order_number(self, page):
+        target = getattr(self, "_done_page", None) or page
+        m = self.order_re.search(body_text(target))
+        return m.group(0) if m else None
+
+
+def _phone(phone):
+    """eBay has the +61 country code in its own box: the number without it (0 in front)."""
+    digits = re.sub(r"\D", "", phone or "")
+    if digits.startswith("61") and len(digits) == 11:
+        digits = "0" + digits[2:]
+    return digits or (phone or "")
+
+
+def _form_alerts(page):
+    try:
+        return page.evaluate(r"""() => [...document.querySelectorAll('[role=alert], [class*=error i]')]
+          .filter(e => e.offsetParent && e.innerText.trim()).map(e => e.innerText.trim().slice(0, 100))
+          .slice(0, 4).join(' / ')""")
+    except Exception:
+        return ""
+
+
+_WHERE_JS = r"""() => {
+  const vis = e => { const r = e.getBoundingClientRect(), s = getComputedStyle(e);
+    return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none'; };
+  return [...new Set([...document.querySelectorAll('button, a, [role=button], input[type=submit]')].filter(vis)
+    .map(b => (b.innerText || b.value || '').trim().replace(/\s+/g, ' ')).filter(t => t && t.length < 40))].slice(0, 14);
+}"""
+
+
+def _where(page):
+    try:
+        btns = page.evaluate(_WHERE_JS) or []
+    except Exception:
+        btns = []
+    url = (getattr(page, "url", "") or "").split("?")[0]
+    return (f"page {url}; buttons: " + ", ".join(btns))[:500]
+
+
+def _wait_for_page(ctx, before, page, match, seconds):
+    """The first tab (a new PayPal window, or ``page`` itself) whose address matches, polling each second."""
+    for _ in range(max(1, int(seconds))):
+        pages = [p for p in getattr(ctx, "pages", []) if p not in before] + [page]
+        for p in pages:
+            try:
+                if match((p.url or "").lower()):
+                    return p
+            except Exception:
+                continue
+        try:
+            page.wait_for_timeout(1000)
+        except Exception:
+            pass
+    return None
+
+
+def _wait_for_pay_button(pp, seconds):
+    """PayPal loads and reloads before its Pay button shows: keep looking (also in its frames) until the button is
+    visible, enabled and still there a moment later. Never while a login form is on screen."""
+    for _ in range(max(1, seconds // 2)):
+        try:
+            if pp.locator("input[type=password]:visible").count():
+                pp.wait_for_timeout(2000)
+                continue
+        except Exception:
+            pass
+        for frame in (getattr(pp, "frames", None) or [pp]):
+            try:
+                loc = first_visible(frame, PAYPAL_PAY, 500)
+            except Exception:
+                loc = None
+            if loc is None:
+                continue
+            try:
+                pp.wait_for_timeout(1200)
+                if not (loc.is_visible() and loc.is_enabled()):
+                    continue
+            except Exception:
+                continue
+            return loc
+        try:
+            pp.wait_for_timeout(2000)
+        except Exception:
+            pass
+    return None
+
+
+CHECKOUT_READY = ["text=Order total", "text=Send to", "text=Review order"]
+FIRST_NAME = ["input[name='firstName']", "#firstName", "input[id*='firstName' i]", "label:text-is('First name')"]
+LAST_NAME = ["input[name='lastName']", "#lastName", "input[id*='lastName' i]", "label:text-is('Last name')"]
+STREET_1 = ["input[name='addressLine1']", "#addressLine1", "input[id*='addressLine1' i]",
+            "label:text-is('Street address')"]
+STREET_2 = ["input[name='addressLine2']", "#addressLine2", "input[id*='addressLine2' i]",
+            "label:has-text('Street address 2')"]
+SUBURB = ["input[name='city']", "#city", "input[id*='city' i]", "label:text-is('Suburb')"]
+STATE = ["select[name='stateOrProvince']", "#stateOrProvince", "select[id*='stateOrProvince' i]",
+         "input[name='stateOrProvince']"]
+POSTCODE = ["input[name='postalCode']", "#postalCode", "input[id*='postalCode' i]", "label:text-is('Postcode')"]
+PHONE = ["input[name='phoneNumber']", "#phoneNumber", "input[id*='phone' i]", "input[type=tel]",
+         "label:has-text('Phone number')"]
+ADD_ADDRESS = ["button:text-is('Add')", "button[type=submit]:text-is('Add')"]
+KEEP_ENTERED = ["button:has-text('Use the address I entered')", "button:has-text('as entered')",
+                "button:has-text('Keep the address')", "button:has-text('Use original')"]
+PAY_WITH_PAYPAL = ["button:has-text('Pay with PayPal')", "[role=button]:has-text('Pay with PayPal')"]
+PAYPAL_PAY = ["#payment-submit-btn", "[data-id='payment-submit-btn']", "button[data-testid='submit-button-initial']",
+              "button:text-is('Pay')", "button:text-is('Pay Now')", "button:has-text('Complete Purchase')",
+              "button:has-text('Agree and Pay')", "button:has-text('Pay AU$')", "button:has-text('Pay $')"]
+SHOW_ALL_METHODS = ["a:has-text('Show all payment methods')", "button:has-text('Show all payment methods')"]
+PAYPAL_CHECK_RE = re.compile(r"(security check|verify it.s you|confirm it.s you|enter the code|log in to your paypal)",
+                             re.I)
+ITEM_COUNT_RE = re.compile(r"\bItems?\s*\((\d+)\)", re.I)
+ORDER_TOTAL_RE = re.compile(r"Order total\s*(?:AU)?\s*\$\s*([0-9][0-9,]*\.[0-9]{2})", re.I)
+SUCCESS_RE = re.compile(r"(order (?:is )?confirmed|thanks for your (?:order|purchase)|you.ve paid|order number)", re.I)
+
+# The "Send to" box: its heading's section text.
+_SEND_TO_JS = r"""() => {
+  const h = [...document.querySelectorAll('h1,h2,h3,h4,div,span')].find(e => (e.innerText || '').trim() === 'Send to');
+  if (!h) return '';
+  let box = h.parentElement;
+  for (let k = 0; k < 4 && box && (box.innerText || '').trim().length < 25; k++) box = box.parentElement;
+  return (box ? box.innerText : '').replace(/\s+/g, ' ').trim();
+}"""
+# Mark the button / link with exactly ``text`` in the Send to section (or anywhere, when the section has none).
+_MARK_IN_SEND_TO_JS = r"""(text) => {
+  const vis = e => { const r = e.getBoundingClientRect(), s = getComputedStyle(e);
+    return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none'; };
+  document.querySelectorAll('[data-orderbot-click]').forEach(e => e.removeAttribute('data-orderbot-click'));
+  const own = b => vis(b) && (b.innerText || '').trim() === text;
+  const h = [...document.querySelectorAll('h1,h2,h3,h4,div,span')].find(e => (e.innerText || '').trim() === 'Send to');
+  let scope = document;
+  if (h) { let box = h.parentElement;
+    for (let k = 0; k < 5 && box; k++) { if ([...box.querySelectorAll('a,button,[role=button]')].some(own)) { scope = box; break; }
+      box = box.parentElement; } }
+  const hit = [...scope.querySelectorAll('a, button, [role=button]')].find(own);
+  if (!hit) return false;
+  hit.setAttribute('data-orderbot-click', '1');
+  return true;
+}"""
+# Untick "Save as primary address": 'unticked' / 'already' / 'missing' / 'stuck'.
+_UNTICK_PRIMARY_JS = r"""() => {
+  const box = [...document.querySelectorAll('input[type=checkbox]')].find(b => {
+    const l = (document.querySelector('label[for="' + b.id + '"]') || b.closest('label') || b.parentElement || {}).innerText || '';
+    return /save as primary address/i.test(l); });
+  if (!box) return 'missing';
+  if (!box.checked) return 'already';
+  box.click();
+  return box.checked ? 'stuck' : 'unticked';
+}"""
+# On the list of addresses: click "Select" of the one with the customer's postcode, number and street.
+_SELECT_CUSTOMER_JS = r"""(keys) => {
+  const norm = t => ' ' + (t || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim() + ' ';
+  for (const b of document.querySelectorAll('a, button')) {
+    if ((b.innerText || '').trim() !== 'Select') continue;
+    let box = b.parentElement;
+    for (let k = 0; k < 4 && box && !/\d{4}/.test(box.innerText || ''); k++) box = box.parentElement;
+    if (box && keys.every(p => norm(box.innerText).includes(' ' + p + ' '))) { b.click(); return true; }
+  }
+  return false;
+}"""
+# Postage options: each radio with its own row's text (payment methods have no date and are dropped later).
+_POSTAGE_ROWS_JS = r"""() => [...document.querySelectorAll('input[type=radio]')].map((r, index) => {
+  let el = r, text = '';
+  for (let k = 0; k < 6 && el.parentElement; k++) {
+    const up = el.parentElement;
+    if (up.querySelectorAll('input[type=radio]').length > 1) break;
+    el = up; text = el.innerText || '';
+  }
+  return {index, text: text.replace(/\s+/g, ' ').trim(), checked: r.checked};
+})"""
+_REVIEW_TEXT_JS = r"""() => {
+  const h = [...document.querySelectorAll('h1,h2,h3,div,span')].find(e => /^(Postage|Review order)$/.test((e.innerText || '').trim()));
+  return h && h.parentElement ? h.parentElement.innerText.replace(/\s+/g, ' ') : '';
+}"""
+# "Pay with": choose PayPal (its radio when there is one, else the innermost box that says just "PayPal").
+_PICK_PAYPAL_JS = r"""() => {
+  const label = e => (e.innerText || e.getAttribute('aria-label') || '').trim();
+  const radio = [...document.querySelectorAll('input[type=radio], [role=radio]')].find(r =>
+    /^paypal$/i.test(label(r)) || /^(paypal\s*)+$/i.test(((document.querySelector('label[for="' + r.id + '"]')
+      || r.closest('label') || r.parentElement || {}).innerText || '').trim()));
+  const boxes = [...document.querySelectorAll('button, [role=button], label, li, div')]
+    .filter(e => /^(paypal\s*)+$/i.test(label(e)));
+  const hit = radio || boxes[boxes.length - 1];
+  if (!hit) return false;
+  hit.click();
+  return true;
+}"""
+# PayPal "Pay with": 'checked' when the card row is selected, 'clicked' after selecting it, '' when not there.
+_PICK_CARD_JS = r"""(src) => {
+  const re = new RegExp(src, 'i');
+  for (const r of document.querySelectorAll('input[type=radio], [role=radio]')) {
+    let box = r, text = '';
+    for (let k = 0; k < 5 && box.parentElement; k++) {
+      const up = box.parentElement;
+      if (up.querySelectorAll('input[type=radio], [role=radio]').length > 1) break;
+      box = up; text = box.innerText || '';
+    }
+    if (!re.test(text + ' ' + (r.getAttribute('aria-label') || ''))) continue;
+    if (r.checked || r.getAttribute('aria-checked') === 'true') return 'checked';
+    r.click();
+    return 'clicked';
+  }
+  return '';
+}"""

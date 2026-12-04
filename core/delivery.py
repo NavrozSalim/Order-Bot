@@ -104,18 +104,18 @@ class Choice:
     reason: str = ""     # why nothing was picked
 
 
-def choose(options, today):
-    """Pick the delivery option by the rules above."""
+def choose(options, today, limits=(PREFERRED_DAYS, MAX_DAYS)):
+    """Pick the delivery option by the rules above. ``limits``: the day limits tried in turn (eBay AU: (7,))."""
     if not options:
         return Choice(None, 0, "no delivery option with a date was found at checkout")
 
     def key(o):
         return (o.fee if o.fee is not None else Decimal("0"), o.date, o.index)
 
-    for limit in (PREFERRED_DAYS, MAX_DAYS):
+    for limit in limits:
         inside = [o for o in options if o.days(today) <= limit]
         if inside:
             return Choice(min(inside, key=key), limit)
     earliest = min(options, key=lambda o: (o.date, o.index))
     return Choice(None, 0, f"earliest delivery is {earliest.date:%a %d %b %Y} ({earliest.days(today)} days); "
-                           f"more than {MAX_DAYS} days")
+                           f"more than {limits[-1]} days")

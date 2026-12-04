@@ -1,0 +1,211 @@
+"""eBay AU purchase in a real Chrome against local copies of the pages (built from the live screenshots): item page
+with Buy It Now, checkout with Send to (Change -> Add a new address), Review order with postage options, Pay with
+(PayPal), and PayPal's window with the American Express card and Pay."""
+from datetime import date
+
+import pytest
+
+pw = pytest.importorskip("playwright.sync_api")
+
+import vendors.base as base  # noqa: E402
+import vendors.ebay_au as eb  # noqa: E402
+from core.browser import Account  # noqa: E402
+from tests.test_real_checkout import browser, fast_settle  # noqa: E402,F401
+
+TODAY = date(2026, 12, 4)
+ITEM_URL = "https://www.ebay.com.au/itm/Heavy-Duty-Wall-Mount/123456789012"
+
+EBAY_ITEM = """<html><body><h1>Heavy Duty Wall Mount Tilt Swivel Bracket Double Arms 32-85" LED/Plasma/LCD TVs</h1>
+<div class="x-price-primary"><span class="ux-textspans">AU $82.91</span></div>
+<p>Buy now, pay later may be available</p>
+<label>Quantity: <input id="qtyInput" value="1"></label> <span>More than 10 available - 354 sold</span>
+<div data-testid="x-bin-action"><a href="https://pay.ebay.com.au/rxo?action=create&item=123456789012">Buy It Now</a></div>
+<a href="#">Add to cart</a> <a href="#">Make offer</a></body></html>"""
+
+FREE_IN_TIME = ("Free delivery in 2-4 days", "Get it by 9 – 11 Dec", "Standard Parcel Delivery", "")
+PAID = ("Est. delivery: 9 – 14 Dec", "Australia Post Parcel Post", "AU $5.99", "5.99")
+
+
+def checkout(options=(FREE_IN_TIME, PAID)):
+    radios = "".join(
+        f"<label class='opt'><input type='radio' name='postage' value='{i}' data-fee='{o[3] or 0}' {'checked' if i == 0 else ''}"
+        f" onchange='postage(this)'> <span>{o[0]}</span><br><span>{o[1]}</span><br><span>{o[2]}</span></label>"
+        for i, o in enumerate(options))
+    first_fee = options[0][3] or "0"
+    return """<html><body><h1>Checkout</h1>
+<section><h2>Pay with</h2>
+ <div role="radio" aria-checked="false" class="pm">Add new card</div>
+ <div role="radio" aria-checked="false" class="pm" onclick="pickPay(this)">PayPal</div>
+ <div role="radio" aria-checked="false" class="pm">Afterpay 4 payments of AU $20.73</div>
+ <div role="radio" aria-checked="false" class="pm">Zip From AU $10/week</div>
+</section>
+<section id="sendto"><h2>Send to</h2><div id="addr"></div></section>
+<section><h2>Review order</h2><p>wislife</p><p>Heavy Duty Wall Mount Tilt Swivel Bracket</p><p>AU $82.91</p>
+ <label>Quantity <select id="q"><option selected>1</option><option>2</option></select></label>
+ <h3>Postage</h3>""" + radios + """</section>
+<aside><h2>Order Summary</h2><p>Item (1) AU $82.91</p><p>Postage <span id="pst">FEE0</span></p>
+ <p>Order total AU $<span id="tot">TOT0</span></p>
+ <button id="confirm" disabled onclick="alert('card payment is not used')">Confirm and pay</button></aside>
+<script>
+let addrs = [{n:'Jess Johnstone', s:'129 Moorindil St', c:'TEWANTIN, QLD 4565', p:'0409415245', sel:true, primary:true},
+             {n:'John Opo', s:'86 Laver Road', c:'Dapto, NSW 2530', p:'0401823354'}];
+window.saved = null;
+function closedView(){ const a = addrs.find(x => x.sel);
+  document.getElementById('addr').innerHTML = `<p>${a.n}</p><p>${a.s}</p><p>${a.c}</p><p>Australia</p><p>${a.p}</p>`
+    + '<a href="#" onclick="listView();return false">Change</a>'; }
+function listView(){
+  document.getElementById('addr').innerHTML = addrs.map((a, i) => `<div class="row">${a.sel ? '<span>SELECTED</span>' : ''}`
+    + `<p>${a.n}</p><p>${a.s}</p><p>${a.c}</p><p>Australia</p><p>${a.p}</p>`
+    + (a.sel ? '<a href="#">Edit</a>' : `<a href="#" onclick="pickAddr(${i});return false">Select</a> | <a href="#">Edit</a>`) + '</div>').join('')
+    + '<button onclick="formView()">Add a new address</button> <button onclick="closedView()">Cancel</button>'; }
+function pickAddr(i){ addrs.forEach((a, k) => a.sel = k === i); closedView(); }
+function formView(){ document.getElementById('addr').innerHTML = `
+  <select name="country"><option>Australia</option></select>
+  <input name="firstName" placeholder="First name"><input name="lastName" placeholder="Last name">
+  <input name="addressLine1" placeholder="Street address"><input name="addressLine2" placeholder="Street address 2 (optional)">
+  <input name="city" placeholder="Suburb"><select name="stateOrProvince"><option value="">State</option>
+  <option value="NSW">New South Wales</option><option value="QLD">Queensland</option><option value="VIC">Victoria</option></select>
+  <input name="postalCode" placeholder="Postcode"><input name="phoneNumber" placeholder="Phone number (required)">
+  <input type="checkbox" id="prim" checked><label for="prim">Save as primary address</label>
+  <button onclick="addAddr()">Add</button> <button onclick="listView()">Cancel</button>`; }
+function v(n){ return document.querySelector('[name="' + n + '"]').value; }
+function addAddr(){
+  if (!v('firstName') || !v('addressLine1') || !v('city') || !v('stateOrProvince') || !v('postalCode') || !v('phoneNumber')) return;
+  window.saved = {first: v('firstName'), last: v('lastName'), street: v('addressLine1'), city: v('city'),
+    state: v('stateOrProvince'), postcode: v('postalCode'), phone: v('phoneNumber'), primary: document.getElementById('prim').checked};
+  addrs.forEach(a => a.sel = false);
+  addrs.push({n: v('firstName') + ' ' + v('lastName'), s: v('addressLine1'), c: v('city') + ', ' + v('stateOrProvince') + ' ' + v('postalCode'),
+    p: v('phoneNumber'), sel: true});
+  closedView(); }
+function postage(r){ const fee = Number(r.dataset.fee);
+  document.getElementById('pst').innerText = fee ? 'AU $' + fee.toFixed(2) : 'Free';
+  document.getElementById('tot').innerText = (82.91 + fee).toFixed(2); }
+function pickPay(el){ document.querySelectorAll('.pm').forEach(p => p.setAttribute('aria-checked', 'false'));
+  el.setAttribute('aria-checked', 'true'); const b = document.getElementById('confirm');
+  b.disabled = false; b.innerText = 'Pay with PayPal';
+  b.onclick = () => window.open('https://www.paypal.com/checkoutnow?token=EC-1', 'pp', 'width=500,height=700'); }
+closedView();
+</script></body></html>""".replace("FEE0", "Free" if first_fee == "0" else "AU $" + first_fee).replace(
+        "TOT0", f"{82.91 + float(first_fee):.2f}")
+
+
+PAYPAL = """<html><body><h2>Pay with</h2>
+<label><input type="radio" name="fs" value="amex"> American Express® Qantas Business Rewards Card Credit •1234 $82.91</label>
+<label><input type="radio" name="fs" value="bank" checked> Macquarie Bank Everyday account</label>
+<a href="#">Show all payment methods</a> <a href="#">+ Add card</a>
+<p>Order details Purchase amount $82.91 Quantity: 1</p>
+<button id="payment-submit-btn" onclick="pay()">Pay</button>
+<script>function pay(){ const v = document.querySelector('input[name=fs]:checked').value;
+  window.opener.location.href = 'https://pay.ebay.com.au/rxo/success?paid=' + v; window.close(); }</script></body></html>"""
+PAYPAL_LOGIN = "<html><body><h1>Log in to your PayPal account</h1><input type='email'><input type='password'></body></html>"
+SUCCESS = """<html><body><h1>Order confirmed</h1><p>Thanks for your order! Order number: 12-34567-89012</p>
+<p id="how"></p><script>document.getElementById('how').innerText = 'paid with ' +
+  new URLSearchParams(location.search).get('paid');</script></body></html>"""
+
+
+class EbayLine:
+    order_id, sku, ship_name, phone = "UVUDN2JG", "TFS-EB-1-New", "Emily Russo", "+61451132734"
+    address1, address2, city, postcode, state_code, state_raw, country = (
+        "5 Gresham Street", "", "Sydney", "2000", "NSW", "NSW", "AU")
+    buy_qty, title = 1, "Heavy Duty Wall Mount"
+
+
+@pytest.fixture
+def page(browser, monkeypatch):  # noqa: F811
+    for mod in (base, eb):
+        monkeypatch.setattr(mod, "settle", fast_settle)
+    monkeypatch.setattr(base, "PAUSE_MIN_MS", 1)
+    monkeypatch.setattr(base, "PAUSE_MAX_MS", 2)
+    monkeypatch.setattr(eb, "pause", lambda p, lo=0, hi=0: None)
+    ctx = browser.new_context()
+    pg = ctx.new_page()
+    pg.set_default_timeout(5000)
+    yield pg
+    ctx.close()
+
+
+def serve_ebay(page, checkout_page, paypal_page=PAYPAL):
+    pages = {"www.ebay.com.au/itm/": EBAY_ITEM, "pay.ebay.com.au/rxo/success": SUCCESS, "pay.ebay.com.au/rxo": checkout_page,
+             "www.paypal.com/checkoutnow": paypal_page}
+    keys = sorted(pages, key=len, reverse=True)
+
+    def handler(route):
+        url = route.request.url
+        for k in keys:
+            if k in url:
+                return route.fulfill(status=200, content_type="text/html", body=pages[k])
+        return route.fulfill(status=404, content_type="text/html", body="<html><body>not found</body></html>")
+    page.context.route("**/*", handler)
+
+
+def to_review(page, checkout_page, paypal_page=PAYPAL):
+    serve_ebay(page, checkout_page, paypal_page)
+    page.goto(ITEM_URL)
+    v = eb.EbayAU(Account("e", "ebay_au", "au", "Profile 2"))
+    v.add_to_cart(page)  # Buy It Now
+    v.fill_shipping(page, EbayLine())
+    return v
+
+
+def test_ebay_buy_it_now_new_address_free_postage_paypal_amex(page):
+    v = to_review(page, checkout())
+    saved = page.evaluate("window.saved")
+    assert saved == {"first": "Emily", "last": "Russo", "street": "5 Gresham Street", "city": "Sydney", "state": "NSW",
+                     "postcode": "2000", "phone": "0451132734", "primary": False}
+    assert "Emily Russo" in v.send_to_text(page) and "Jess" not in v.send_to_text(page)
+    delivery = v.choose_delivery(page, EbayLine(), today=TODAY)
+    assert (delivery["days"], str(delivery["fee"])) == (7, "0") and "Free delivery" in delivery["text"]
+    assert str(v.read_checkout_total(page)) == "82.91"
+    v.submit_order(page)
+    assert v.read_order_number(page) == "12-34567-89012"
+    assert "paid with amex" in v._done_page.inner_text("body")
+
+
+def test_ebay_paid_postage_within_7_days_when_free_is_too_slow(page):
+    slow_free = ("Free delivery", "Get it by 12 – 14 Dec", "Standard Parcel Delivery", "")
+    fast_paid = ("Est. delivery: 8 – 10 Dec", "Australia Post Express", "AU $5.99", "5.99")
+    v = to_review(page, checkout((slow_free, fast_paid)))
+    delivery = v.choose_delivery(page, EbayLine(), today=TODAY)
+    assert str(delivery["fee"]) == "5.99" and delivery["days"] == 6
+    assert page.is_checked("input[name=postage][value='1']")
+    assert str(v.read_checkout_total(page)) == "88.90"  # Max Total is checked against this by the pipeline
+
+
+def test_ebay_nothing_within_7_days_is_not_bought(page):
+    slow = (("Free delivery", "Get it by 9 – 13 Dec", "Standard", ""), ("Est. delivery: 10 – 14 Dec", "Post", "AU $5.99", "5.99"))
+    v = to_review(page, checkout(slow))
+    delivery = v.choose_delivery(page, EbayLine(), today=TODAY)
+    assert delivery.get("too_late") and "more than 7 days" in delivery["reason"]
+
+
+def test_ebay_wrong_quantity_is_not_bought(page):
+    v = to_review(page, checkout())
+
+    class TwoItems(EbayLine):
+        buy_qty = 2
+
+    with pytest.raises(base.VendorError, match="1 item"):
+        v.choose_delivery(page, TwoItems(), today=TODAY)
+
+
+def test_ebay_paypal_sign_in_pays_nothing(page, monkeypatch):
+    monkeypatch.setattr(eb, "wait_for_human", lambda *a, **k: False)
+    v = to_review(page, checkout(), PAYPAL_LOGIN)
+    v.choose_delivery(page, EbayLine(), today=TODAY)
+    with pytest.raises(base.ChallengeError, match="nothing paid"):
+        v.submit_order(page)
+    assert "/success" not in page.url
+
+
+def test_ebay_paypal_without_amex_pays_nothing(page):
+    no_amex = PAYPAL.replace("American Express® Qantas Business Rewards Card", "Visa Debit")
+    v = to_review(page, checkout(), no_amex)
+    v.choose_delivery(page, EbayLine(), today=TODAY)
+    with pytest.raises(base.VendorError, match="American Express card is not"):
+        v.submit_order(page)
+    assert "/success" not in page.url
+
+
+def test_ebay_phone_without_country_code():
+    assert eb._phone("+61451132734") == "0451132734"
+    assert eb._phone("0409 415 245") == "0409415245"

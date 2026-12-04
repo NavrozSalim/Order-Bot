@@ -85,6 +85,17 @@ number `UNREAD` (so a rerun cannot buy it twice) and an error asking you to chec
   empty email box with no account email fails the line.
 * Costco AU / Costway AU refuse PO Box and Parcel Locker addresses. Costco AU only submits an address picked from a
   suggestion that matches suburb and postcode.
+* **eBay AU checkout (PayPal, American Express).** Product page: postage to the customer's postcode is checked,
+  stock / price / quantity as usual, then **Buy It Now**. Checkout "Send to": **Change** -> **Add a new address**
+  -> the customer's details, "Save as primary address" **unticked** (the account's own address stays primary; the
+  billing address is the account's) -> **Add**; the Send to box must then show the customer's address. "Review
+  order": "Item (N)" must be the order's quantity; postage: the **free** option arriving within **7 days**, else the
+  cheapest one within 7 days (the last day of "9 - 11 Dec" counts); none within 7 days: `delivery_too_late`, not
+  bought. **Order total** (item + postage) must be within Max Total, or `loss_after_delivery`. With --place:
+  **PayPal** -> **Pay with PayPal** -> in PayPal the **American Express** card -> **Pay**; the order number
+  (`12-34567-89012`) is read from eBay's success page. A PayPal sign-in or security check waits for the person at the
+  laptop; the bot never types a password. The eBay AU profile must be signed in to eBay and to PayPal (with the
+  American Express card saved in PayPal).
 * **Costway AU checkout (card, not PayPal).** The customer's address is added as the shipping address, **Standard
   Shipping** is always ticked (never Local Collection; no Standard Shipping: not ordered), payment **Credit Card**,
   "My billing and shipping address are the same" is unticked (the billing address stays the account's default), then
@@ -92,6 +103,13 @@ number `UNREAD` (so a rerun cannot buy it twice) and an error asking you to chec
   only when the order is placed, right before Place Order (a dry run stops with the card boxes empty). A card Costway
   refuses fails the line; a bank check (3-D Secure) waits for the person at the laptop. No screenshot is taken of a
   page once the card is typed, and the card boxes are emptied when the order stops before paying.
+
+  **Order number.** Read from the thank-you page. Costway sometimes shows "Something went wrong" after Place Order
+  although the order was made: the bot then opens **My Orders** (in a new tab, same profile) and takes the one order
+  that was not in the list before it paid (the list is read just before paying). Several new orders, none yet after
+  30 s, or a list that was not readable: the number stays UNREAD (type it on the Orders page). **Recheck order ID**
+  uses the same list: the one order whose row names the customer (and the product when several do); several orders
+  for the customer are listed in the message, never guessed.
 
   **Set the card on the bot laptop** (never in the web app, never committed): Windows environment variables, or a
   `.env` file in the bot folder (ignored by git), then restart the agent:
