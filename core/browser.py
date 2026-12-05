@@ -119,10 +119,27 @@ def save_session_cookies(context, folder):
     bot's own profile folder and put back (with an expiry) the next time Chrome starts. The file holds live sign-in
     cookies: keep chrome-profiles/ private (it is git-ignored) and delete the file to sign the bot out.
     Returns how many cookies were saved.
+    All cookies are kept (also dated ones: Chrome may not write those to disk when its window is closed suddenly).
+    New cookies are merged into the file, so a signed-out run never wipes an earlier sign-in.
     """
     try:
-        keep = [{k: c[k] for k in _COOKIE_KEYS if k in c} for c in context.cookies() if c.get("expires", -1) in (-1, None)]
+        live = context.cookies()
+    except Exception:
+        return 0
+    try:
         path = Path(folder) / SESSION_FILE
+        try:
+            old = json.loads(path.read_text(encoding="utf-8")) if path.exists() else []
+        except Exception:
+            old = []
+        now = time.time()
+        merged = {}
+        for c in old + [{k: c[k] for k in _COOKIE_KEYS + ("expires",) if k in c} for c in live]:
+            exp = c.get("expires", -1)
+            if exp not in (-1, None) and exp < now:
+                continue
+            merged[(c.get("name"), c.get("domain"), c.get("path"))] = c
+        keep = list(merged.values())
         path.write_text(json.dumps(keep), encoding="utf-8")
         return len(keep)
     except Exception:
@@ -130,17 +147,41 @@ def save_session_cookies(context, folder):
 
 
 def restore_session_cookies(context, folder):
-    """Put the cookies saved by save_session_cookies back, valid for SESSION_DAYS. Returns how many."""
+    """Put the cookies saved by save_session_cookies back. Session cookies get SESSION_DAYS. Returns how many."""
     path = Path(folder) / SESSION_FILE
     try:
         cookies = json.loads(path.read_text(encoding="utf-8")) if path.exists() else []
         if not cookies:
             return 0
-        expires = int(time.time()) + SESSION_DAYS * 86400
-        context.add_cookies([{**c, "expires": expires} for c in cookies])
-        return len(cookies)
+        now = time.time()
+        default = int(now) + SESSION_DAYS * 86400
+        out = []
+        for c in cookies:
+            exp = c.get("expires", -1)
+            if exp in (-1, None):
+                exp = default
+            elif exp < now:
+                continue
+            out.append({**c, "expires": exp})
+        n = 0
+        for c in out:  # one at a time: one bad cookie must not drop the rest
+            try:
+                context.add_cookies([c])
+                n += 1
+            except Exception:
+                pass
+        return n
     except Exception:
         return 0
+
+
+_FOLDERS = {}
+
+
+def save_cookies_now(context):
+    """Save the sign-ins of a Chrome the bot started (used right after a person signs in). Returns how many."""
+    folder = _FOLDERS.get(id(context))
+    return save_session_cookies(context, folder) if folder else 0
 
 
 def launch_args(account):
@@ -193,6 +234,7 @@ class BrowserSession:
                     f"could not start Chrome on profile {pdir} ({type(e).__name__}: {str(e)[:200]}). "
                     f"Close any Chrome window using this profile and try again.") from None
             self._owns = True
+            _FOLDERS[id(self.context)] = pdir
             n = restore_session_cookies(self.context, pdir)
             print(f"      signed-in cookies put back: {n}", flush=True)
             return self
@@ -211,6 +253,7 @@ class BrowserSession:
         try:
             if self._owns and self.context is not None:
                 self.save_cookies()
+                _FOLDERS.pop(id(self.context), None)
                 self.context.close()
         finally:
             if self._pw:

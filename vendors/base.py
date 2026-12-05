@@ -491,6 +491,11 @@ class Vendor:
                           lambda: self.blocked(page) is not None):
             settle(page, 2000)
             self.human_waited = True  # the person may have left the product page; open_product goes back to it
+            try:
+                from core.browser import save_cookies_now
+                save_cookies_now(page.context)  # keep the new sign-in even if Chrome is closed next
+            except Exception:
+                pass
             return
         if kind == "sign-in":
             raise ChallengeError("login wall; profile is not logged in (nobody signed in on the laptop in time)")
