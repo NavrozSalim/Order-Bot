@@ -9,6 +9,9 @@ from .base import (Vendor, VendorError, body_text, choose_state, click_optional,
 class Ebay(Vendor):
     name = "ebay"
     region = "us"
+    # eBay's header shows "Hi! Sign in or register" (a link to signin.ebay.*) only when nobody is signed in.
+    signed_out_selectors = ["#gh a[href*='signin.ebay']:visible", "header a[href*='signin.ebay']:visible",
+                            "#gh-ug a[href*='signin']:visible", "#gh-ug-flex a[href*='signin']:visible"]
     blocked_page_phrases = ["pardon our interruption", "access denied", "service unavailable", "something went wrong",
                             "temporarily unavailable", "too many requests", "we're experiencing technical",
                             "error page", "http error 5", "this site can't be reached", "err_"]
@@ -19,6 +22,15 @@ class Ebay(Vendor):
     add_selectors = ["a#binBtn_btn", "a:has-text('Buy It Now')", "button:has-text('Buy It Now')"]
     order_re = re.compile(r"\b\d{2}-\d{5}-\d{5}\b")
     place_selectors = ["button[data-test-id='CONFIRM_AND_PAY_BUTTON']", "button:has-text('Confirm and pay')"]
+
+    def signed_out(self, page):
+        for sel in self.signed_out_selectors:
+            try:
+                if page.locator(sel).count():
+                    return True
+            except Exception:
+                continue
+        return False
 
     def fill_shipping(self, page, line):
         self.guard(page)

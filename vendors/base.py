@@ -466,9 +466,13 @@ class Vendor:
                 pw = page.locator("input[type=password]:visible").count()  # hidden sign-in popups do not count
             except Exception:
                 pw = 0
-            if pw or any(u in url for u in LOGIN_URL_PARTS):
+            if pw or any(u in url for u in LOGIN_URL_PARTS) or self.signed_out(page):
                 return "sign-in"
         return None
+
+    def signed_out(self, page):
+        """True when this page shows the account is signed out (e.g. a "Sign in" link in the header)."""
+        return False
 
     def guard(self, page):
         """Captcha, 2-step code or sign-in page: wait for the person at the laptop to solve it, then go on."""
@@ -481,6 +485,7 @@ class Vendor:
         if wait_for_human(page, f"{what} on {vendor} ({self.account.chrome_profile} profile)",
                           lambda: self.blocked(page) is not None):
             settle(page, 2000)
+            self.human_waited = True  # the person may have left the product page; open_product goes back to it
             return
         if kind == "sign-in":
             raise ChallengeError("login wall; profile is not logged in (nobody signed in on the laptop in time)")
@@ -488,6 +493,7 @@ class Vendor:
 
     # Phrases (lower case) of a shop's "blocked / try again later" error page. Empty = the shop has none.
     blocked_page_phrases = []
+    human_waited = False
     RELOADS = 3  # how many times a blocked page is reloaded, with a longer pause each time
 
     def page_blocked(self, page):
@@ -531,7 +537,13 @@ class Vendor:
         goto(page, url)
         settle(page)
         self.reload_if_blocked(page, url)
+        self.human_waited = False
         self.guard(page)
+        if self.human_waited:  # signed in (or solved a check) in the window: open the product again
+            goto(page, url)
+            settle(page)
+            self.reload_if_blocked(page, url)
+            self.guard(page)
 
     def set_delivery_postcode(self, page, line):
         """Make the product page show stock and price for the customer's postcode (line.postcode).
