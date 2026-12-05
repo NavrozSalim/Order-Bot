@@ -73,6 +73,14 @@ class _LazySession:
         self.session = None
 
 
+def _save_cookies(session):
+    """Write the account's sign-in cookies to disk after each line so a crash later does not lose them."""
+    try:
+        session.save_cookies()
+    except Exception:
+        pass
+
+
 class _Steps:
     """Says each step of a line on the agent's console and in the run log; remembers the step a failure was in."""
 
@@ -205,6 +213,7 @@ def _lookup(line, mapping, vendor, lazy):
         _failed(at, e)
         return _result(line, R.ORDER_NOT_FOUND, entry, error=f"{type(e).__name__}: {e}"[:300])
     finally:
+        _save_cookies(session)
         try:
             page.close()
         except Exception:
@@ -325,6 +334,7 @@ def _process_once(line, mapping, account, vendor, store, place, lazy):
         return _result(line, R.FAILED, entry, stock, error=f"{type(e).__name__}: {e}"[:300],
                        shot=_shot(session, vendor, page, f"{shot_base}_failed.png"))
     finally:
+        _save_cookies(session)
         try:
             page.close()
         except Exception:
@@ -503,6 +513,7 @@ def _process_cart(lines, mapping, account, vendor, store, place, lazy):
                 vendor.clear_cart(page)
             except Exception as e:
                 log.info("      cart not emptied after the stop: %s: %s", type(e).__name__, e)
+        _save_cookies(session)
         try:
             page.close()
         except Exception:

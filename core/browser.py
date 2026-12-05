@@ -7,6 +7,7 @@ Chrome on that folder; when a Chrome is already open on the account's debug port
 import json
 import os
 import shutil
+import time
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
@@ -105,6 +106,43 @@ def keep_session_cookies(account):
     prefs.write_text(json.dumps(data), encoding="utf-8")
 
 
+SESSION_FILE = "orderbot-session-cookies.json"
+SESSION_DAYS = 14
+_COOKIE_KEYS = ("name", "value", "domain", "path", "httpOnly", "secure", "sameSite")
+
+
+def save_session_cookies(context, folder):
+    """Keep the shop sign-ins that Chrome would forget on closing.
+
+    Many shops (eBay without "stay signed in", Costway, ...) log in with a cookie that has no expiry date. Chrome
+    drops those when it closes, so the account looked signed out on the next run. They are written to a file in the
+    bot's own profile folder and put back (with an expiry) the next time Chrome starts. The file holds live sign-in
+    cookies: keep chrome-profiles/ private (it is git-ignored) and delete the file to sign the bot out.
+    Returns how many cookies were saved.
+    """
+    try:
+        keep = [{k: c[k] for k in _COOKIE_KEYS if k in c} for c in context.cookies() if c.get("expires", -1) in (-1, None)]
+        path = Path(folder) / SESSION_FILE
+        path.write_text(json.dumps(keep), encoding="utf-8")
+        return len(keep)
+    except Exception:
+        return 0
+
+
+def restore_session_cookies(context, folder):
+    """Put the cookies saved by save_session_cookies back, valid for SESSION_DAYS. Returns how many."""
+    path = Path(folder) / SESSION_FILE
+    try:
+        cookies = json.loads(path.read_text(encoding="utf-8")) if path.exists() else []
+        if not cookies:
+            return 0
+        expires = int(time.time()) + SESSION_DAYS * 86400
+        context.add_cookies([{**c, "expires": expires} for c in cookies])
+        return len(cookies)
+    except Exception:
+        return 0
+
+
 def launch_args(account):
     """Chrome flags for a session the bot starts itself."""
     # Always name the profile: a copied "Local State" may point Chrome at another (empty) profile.
@@ -155,15 +193,24 @@ class BrowserSession:
                     f"could not start Chrome on profile {pdir} ({type(e).__name__}: {str(e)[:200]}). "
                     f"Close any Chrome window using this profile and try again.") from None
             self._owns = True
+            n = restore_session_cookies(self.context, pdir)
+            print(f"      signed-in cookies put back: {n}", flush=True)
             return self
         except BaseException:
             self._pw.stop()
             self._pw = None
             raise
 
+    def save_cookies(self):
+        """Save the sign-ins now (also called after every line, in case the laptop or Chrome dies later)."""
+        if self._owns and self.context is not None:
+            return save_session_cookies(self.context, self.account.profile_dir())
+        return 0
+
     def __exit__(self, *exc):
         try:
             if self._owns and self.context is not None:
+                self.save_cookies()
                 self.context.close()
         finally:
             if self._pw:
