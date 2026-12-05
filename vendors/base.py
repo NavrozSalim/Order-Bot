@@ -20,6 +20,11 @@ class VendorError(Exception):
     pass
 
 
+class PageBlockedError(VendorError):
+    """The shop's blocked page stayed after reloading (or the window closed). Raised only while a product page
+    is being opened, before anything is in the cart, so the line may safely be started again in a new Chrome."""
+
+
 class ChallengeError(VendorError):
     pass
 
@@ -507,11 +512,14 @@ class Vendor:
         text = (title + " " + body_text(page)).lower()
         return any(p in text for p in self.blocked_page_phrases)
 
+    block_restarts_left = 0  # set by the pipeline: how many times Chrome may still be closed and reopened
+
     def reload_if_blocked(self, page, url=None):
         """Reload a blocked page a few times, waiting longer each time, like a person pressing refresh.
 
-        Nothing is disguised: if the page is still blocked after the reloads, the person at the laptop gets the
-        usual time to clear it in the window (core.attention), else the line fails.
+        Still blocked afterwards: while the pipeline may restart Chrome, raise PageBlockedError so it closes Chrome
+        and opens it again; on the last try the person at the laptop gets the usual time (core.attention) to clear
+        it in the window, else the line fails. Nothing is disguised and no check is solved by the bot.
         """
         for attempt in range(1, self.RELOADS + 1):
             if not self.page_blocked(page):
@@ -520,13 +528,21 @@ class Vendor:
             pause(page, 6000 * attempt, 10000 * attempt)
             try:
                 page.reload(wait_until="domcontentloaded")
-            except Exception:
-                if url:
+            except Exception as first:
+                try:
+                    if not url:
+                        raise first
                     goto(page, url)
+                except Exception as e:
+                    if "closed" in str(e).lower():  # the window went away while blocked
+                        raise PageBlockedError(f"the browser window closed while {self.name} blocked the page") from None
+                    raise
             settle(page)
         if not self.page_blocked(page):
             return
         vendor = self.name.replace("_", " ").upper()
+        if self.block_restarts_left > 0:
+            raise PageBlockedError(f"{vendor} blocked the page after {self.RELOADS} reloads")
         if wait_for_human(page, f"{vendor} blocked the page after {self.RELOADS} reloads ({self.account.chrome_profile} profile)",
                           lambda: self.page_blocked(page)):
             settle(page, 2000)

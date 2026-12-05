@@ -64,6 +64,14 @@ class _LazySession:
         if self.session is not None:
             self.session.__exit__(None, None, None)
 
+    def restart(self):
+        """Close Chrome and open it again on the same profile (the next get() starts it)."""
+        try:
+            self.close()
+        except Exception:
+            pass
+        self.session = None
+
 
 class _Steps:
     """Says each step of a line on the agent's console and in the run log; remembers the step a failure was in."""
@@ -260,7 +268,7 @@ def _check_and_add(at, line, entry, vendor, session, page, shot_base):
     return stock, None
 
 
-def _process(line, mapping, account, vendor, store, place, lazy):
+def _process_once(line, mapping, account, vendor, store, place, lazy):
     res, entry = _precheck(line, mapping, account, vendor, store)
     if res is not None:
         return res
@@ -359,6 +367,28 @@ def _share_delivery(delivery, entries):
                 left -= part
         out.append(d)
     return out
+
+
+BROWSER_RESTARTS = 2          # how often Chrome is closed and opened again when the shop blocks the product page
+RESTART_PAUSE_SECONDS = 15
+
+
+def _process(line, mapping, account, vendor, store, place, lazy):
+    """One line. When the shop's blocked page will not go away, Chrome is closed and opened again, up to twice.
+
+    Only PageBlockedError restarts: it is raised while the product page is opened, before anything is in the cart
+    or paid, so starting the line again cannot buy twice."""
+    res = None
+    for n in range(BROWSER_RESTARTS + 1):
+        vendor.block_restarts_left = BROWSER_RESTARTS - n
+        res = _process_once(line, mapping, account, vendor, store, place, lazy)
+        if not (res.status == R.FAILED and (res.error or "").startswith("PageBlockedError")) or n == BROWSER_RESTARTS:
+            break
+        log.info("      the shop blocked the page: closing Chrome and opening it again (%d of %d)", n + 1, BROWSER_RESTARTS)
+        lazy.restart()
+        time.sleep(RESTART_PAUSE_SECONDS * (n + 1))
+    vendor.block_restarts_left = 0
+    return res
 
 
 def _process_cart(lines, mapping, account, vendor, store, place, lazy):

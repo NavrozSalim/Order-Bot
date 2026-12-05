@@ -65,3 +65,25 @@ def test_still_blocked_after_reloads_fails_the_line_without_waiting_when_wait_is
     with pytest.raises(VendorError, match="blocked the page"):
         EbayAU(Acct()).reload_if_blocked(page)
     assert page.reloads == EbayAU.RELOADS
+
+
+def test_still_blocked_with_restarts_left_asks_for_a_new_chrome():
+    from vendors.base import PageBlockedError
+    v = EbayAU(Acct())
+    v.block_restarts_left = 2
+    with pytest.raises(PageBlockedError):
+        v.reload_if_blocked(Page(blocked_loads=99))
+
+
+def test_window_closed_while_blocked_asks_for_a_new_chrome():
+    from vendors.base import PageBlockedError
+
+    class Closed(Page):
+        def reload(self, **k):
+            raise RuntimeError("Target page, context or browser has been closed")
+
+        def goto(self, url, **k):
+            raise RuntimeError("Page.goto: Target page, context or browser has been closed")
+
+    with pytest.raises(PageBlockedError, match="window closed"):
+        EbayAU(Acct()).reload_if_blocked(Closed(blocked_loads=99), "https://www.ebay.com.au/itm/1")
