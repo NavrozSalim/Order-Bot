@@ -9,6 +9,9 @@ from .base import (Vendor, VendorError, body_text, choose_state, click_optional,
 class Ebay(Vendor):
     name = "ebay"
     region = "us"
+    blocked_page_phrases = ["pardon our interruption", "access denied", "service unavailable", "something went wrong",
+                            "temporarily unavailable", "too many requests", "we're experiencing technical",
+                            "error page", "http error 5", "this site can't be reached", "err_"]
     stock_selectors = ["#qtySubTxt", ".d-quantity__availability", "[data-testid='x-quantity'] .x-quantity__availability"]
     price_selectors = [".x-price-primary .ux-textspans", "[data-testid='x-price-primary']", "[itemprop='price']",
                        "#prcIsum"]

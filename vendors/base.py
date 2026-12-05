@@ -486,9 +486,51 @@ class Vendor:
             raise ChallengeError("login wall; profile is not logged in (nobody signed in on the laptop in time)")
         raise ChallengeError(f"{kind} challenge on page; nobody solved it on the laptop in time")
 
+    # Phrases (lower case) of a shop's "blocked / try again later" error page. Empty = the shop has none.
+    blocked_page_phrases = []
+    RELOADS = 3  # how many times a blocked page is reloaded, with a longer pause each time
+
+    def page_blocked(self, page):
+        """True when the page is the shop's error / blocked page instead of the product."""
+        if not self.blocked_page_phrases:
+            return False
+        try:
+            title = page.title() or ""
+        except Exception:
+            title = ""
+        text = (title + " " + body_text(page)).lower()
+        return any(p in text for p in self.blocked_page_phrases)
+
+    def reload_if_blocked(self, page, url=None):
+        """Reload a blocked page a few times, waiting longer each time, like a person pressing refresh.
+
+        Nothing is disguised: if the page is still blocked after the reloads, the person at the laptop gets the
+        usual time to clear it in the window (core.attention), else the line fails.
+        """
+        for attempt in range(1, self.RELOADS + 1):
+            if not self.page_blocked(page):
+                return
+            log.info("      %s blocked the page; reload %d of %d", self.name, attempt, self.RELOADS)
+            pause(page, 6000 * attempt, 10000 * attempt)
+            try:
+                page.reload(wait_until="domcontentloaded")
+            except Exception:
+                if url:
+                    goto(page, url)
+            settle(page)
+        if not self.page_blocked(page):
+            return
+        vendor = self.name.replace("_", " ").upper()
+        if wait_for_human(page, f"{vendor} blocked the page after {self.RELOADS} reloads ({self.account.chrome_profile} profile)",
+                          lambda: self.page_blocked(page)):
+            settle(page, 2000)
+            return
+        raise VendorError(f"{vendor} blocked the page; reloaded {self.RELOADS} times and nobody cleared it")
+
     def open_product(self, page, url):
         goto(page, url)
         settle(page)
+        self.reload_if_blocked(page, url)
         self.guard(page)
 
     def set_delivery_postcode(self, page, line):
