@@ -479,23 +479,44 @@ class Vendor:
         """True when this page shows the account is signed out (e.g. a "Sign in" link in the header)."""
         return False
 
+    def auto_sign_in(self, page):
+        """Sign in with the email and password Chrome has saved for this shop. False = not supported here.
+
+        The bot never knows or types the password: it only picks Chrome's own suggestion.
+        """
+        return False
+
+    def _after_sign_in(self, page):
+        self.human_waited = True  # the page may have moved off the product; open_product goes back to it
+        try:
+            from core.browser import save_cookies_now
+            save_cookies_now(page.context)  # keep the new sign-in even if Chrome is closed next
+        except Exception:
+            pass
+
     def guard(self, page):
         """Captcha, 2-step code or sign-in page: wait for the person at the laptop to solve it, then go on."""
         self.dismiss_popups(page)
         kind = self.blocked(page)
         if kind is None:
             return
+        if kind == "sign-in":
+            try:
+                signed_in = self.auto_sign_in(page) and self.blocked(page) is None
+            except Exception as e:
+                print(f"      sign-in with the saved login did not work ({type(e).__name__}); asking a person",
+                      flush=True)
+                signed_in = False
+            if signed_in:
+                print("      signed in with Chrome's saved login", flush=True)
+                self._after_sign_in(page)
+                return
         what = {"captcha": "Captcha", "2fa": "2-step verification code", "sign-in": "Sign-in needed"}.get(kind, kind)
         vendor = self.name.replace("_", " ").upper()
         if wait_for_human(page, f"{what} on {vendor} ({self.account.chrome_profile} profile)",
                           lambda: self.blocked(page) is not None):
             settle(page, 2000)
-            self.human_waited = True  # the person may have left the product page; open_product goes back to it
-            try:
-                from core.browser import save_cookies_now
-                save_cookies_now(page.context)  # keep the new sign-in even if Chrome is closed next
-            except Exception:
-                pass
+            self._after_sign_in(page)
             return
         if kind == "sign-in":
             raise ChallengeError("login wall; profile is not logged in (nobody signed in on the laptop in time)")

@@ -32,6 +32,62 @@ class Ebay(Vendor):
                 continue
         return False
 
+    SIGN_IN_LINKS = ["#gh a[href*='signin.ebay']:visible", "header a[href*='signin.ebay']:visible",
+                     "a:has-text('Sign in'):visible"]
+    EMAIL_FIELDS = ["#userid", "input[name='userid']"]
+    CONTINUE_BUTTONS = ["#signin-continue-btn", "button:has-text('Continue')"]
+    PASSWORD_FIELDS = ["#pass", "input[name='pass']", "input[type=password]"]
+    SIGN_IN_BUTTONS = ["#sgnBt", "button:has-text('Sign in')"]
+
+    def _pick_saved(self, page, field):
+        """Click a field and take Chrome's first saved suggestion (arrow down + Enter). Nothing is typed."""
+        field.click()
+        page.wait_for_timeout(800)
+        if field.input_value():
+            return True
+        page.keyboard.press("ArrowDown")
+        page.wait_for_timeout(400)
+        page.keyboard.press("Enter")
+        page.wait_for_timeout(800)
+        return bool(field.input_value())
+
+    @staticmethod
+    def _wait_for(page, selectors, ms):
+        """first_visible, but keeps looking while the page is still loading."""
+        for _ in range(max(1, ms // 500)):
+            el = first_visible(page, selectors, 500)
+            if el is not None:
+                return el
+            page.wait_for_timeout(500)
+        return None
+
+    def auto_sign_in(self, page):
+        if self.signed_out(page) and not page.locator("input[type=password]:visible").count() \
+                and first_visible(page, self.EMAIL_FIELDS, 500) is None:
+            link = self._wait_for(page, self.SIGN_IN_LINKS, 3000)
+            if link is None:
+                return False
+            link.click()
+            settle(page, 2000)
+        email = self._wait_for(page, self.EMAIL_FIELDS, 8000)
+        if email is not None:
+            if not self._pick_saved(page, email):
+                return False
+            btn = self._wait_for(page, self.CONTINUE_BUTTONS, 3000)
+            if btn is None:
+                return False
+            btn.click()
+            settle(page, 2000)
+        pw = self._wait_for(page, self.PASSWORD_FIELDS, 8000)
+        if pw is None or not self._pick_saved(page, pw):
+            return False
+        btn = self._wait_for(page, self.SIGN_IN_BUTTONS, 3000)
+        if btn is None:
+            return False
+        btn.click()
+        settle(page, 4000)
+        return True
+
     def fill_shipping(self, page, line):
         self.guard(page)
         click_optional(page, ["button:has-text('Add a new address')", "a:has-text('Add a new address')",
