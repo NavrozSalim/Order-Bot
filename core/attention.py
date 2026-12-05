@@ -14,7 +14,7 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-DEFAULT_WAIT_MINUTES = 10
+DEFAULT_WAIT_MINUTES = 2
 POLL_SECONDS = 5
 
 _notifier = None
@@ -27,7 +27,7 @@ def set_notifier(fn):
 
 
 def wait_minutes():
-    """agent.json "human_wait_minutes" (0 = do not wait), else 10."""
+    """agent.json "human_wait_minutes" (0 = do not wait), else 2."""
     try:
         data = json.loads((ROOT / "agent.json").read_text(encoding="utf-8-sig"))
         return max(0.0, float(data.get("human_wait_minutes", DEFAULT_WAIT_MINUTES)))

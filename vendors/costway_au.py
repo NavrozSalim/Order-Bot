@@ -22,7 +22,7 @@ import re
 import time
 
 from core.address import split_name
-from core.attention import notify
+from core.attention import notify, wait_for_human
 from core.card import CardError, load_card
 from core.stock import IN_STOCK_NO_NUMBER
 from . import costway_orders as co
@@ -109,6 +109,10 @@ class CostwayAU(Vendor):
     def open_product(self, page, url):
         super().open_product(page, re.sub(r"^http://", "https://", url or "", flags=re.I))
 
+    @staticmethod
+    def _asks_sign_in(page, timeout):
+        return first_visible(page, ["button.guest-button", "button:has-text('Continue as Guest')"], timeout) is not None
+
     def fill_shipping(self, page, line):
         self._ship_name, self._title = line.ship_name, getattr(line, "title", "")
         self._known_orders = None
@@ -130,9 +134,16 @@ class CostwayAU(Vendor):
         if "/checkout/cart" in (page.url or "") or "/checkout" not in (page.url or ""):
             click_required(page, ["button.checkout", "button:has-text('Proceed to Checkout')"], "Proceed to Checkout")
             settle(page, 4000)
-        if first_visible(page, ["button.guest-button", "button:has-text('Continue as Guest')"], 1500) is not None:
-            raise ChallengeError("Costway is not signed in in this Chrome profile; on the laptop run "
-                                 f"python open_profile.py \"{self.account.chrome_profile}\" and sign in to Costway")
+        if self._asks_sign_in(page, 1500):
+            # Not signed in: give the person at the laptop time to sign in in this window, then carry on.
+            if wait_for_human(page, f"Sign-in needed on COSTWAY AU ({self.account.chrome_profile} profile)",
+                              lambda: self._asks_sign_in(page, 800)):
+                goto(page, CHECKOUT_URL)
+                settle(page, 4000)
+            if self._asks_sign_in(page, 1500):
+                raise ChallengeError("Costway is not signed in in this Chrome profile (nobody signed in on the laptop "
+                                     f"in time); or run python open_profile.py \"{self.account.chrome_profile}\" "
+                                     "and sign in to Costway")
         self.guard(page)
         # Signed in with saved addresses: open the new-address form for the customer's address.
         click_optional(page, ["button.action-show-popup", "button:has-text('New Address')"], 5000)

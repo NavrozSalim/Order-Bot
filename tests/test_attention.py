@@ -107,3 +107,12 @@ def test_attention_file_for_the_agent(tmp_path, monkeypatch):
     assert f.read_text(encoding="utf-8") == "Captcha on EBAY AU"
     attention.notify("")
     assert f.read_text(encoding="utf-8") == ""
+
+
+def test_default_wait_for_a_person_is_two_minutes(tmp_path, monkeypatch):
+    monkeypatch.setattr(attention, "ROOT", tmp_path)  # no agent.json here
+    assert attention.wait_minutes() == 2
+    (tmp_path / "agent.json").write_text('{"human_wait_minutes": 5}')
+    assert attention.wait_minutes() == 5
+    (tmp_path / "agent.json").write_text('{"human_wait_minutes": 0}')
+    assert attention.wait_minutes() == 0
