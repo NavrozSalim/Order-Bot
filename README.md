@@ -29,6 +29,10 @@ copy portals.example.json portals.json        # local only, git-ignored
    the window closes, also the shop's "session" sign-in that a plain Chrome window forgets on closing (`--plain`
    opens the old plain window, nothing saved). Leave the command window open until Chrome is closed. A shop's
    blocked / error page is reported as "blocked", not as "Sign-in needed" (signing in again does not help there).
+   **If a shop blocks the bot's own Chrome** (eBay's "Something went wrong on our end" page while you are signed in),
+   start a normal Chrome instead: `python open_chrome.py "Profile 2" ebay`, sign in in that window and leave it open.
+   The bot attaches to it for that profile (it has its own debugging port, the same every time); close it and the
+   bot goes back to starting its own Chrome.
    The bot starts Chrome on that folder itself (or
    attaches when a Chrome is already open on the account's `debug_port`). It never logs in, never types a card
    number, and does not solve captchas or 2FA. Keep the window visible while the bot runs.

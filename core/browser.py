@@ -5,6 +5,7 @@ seller portal) has its own Chrome profile folder that the operator signed in to 
 Chrome on that folder; when a Chrome is already open on the account's debug port it attaches to it instead.
 """
 import json
+import zlib
 import os
 import shutil
 import time
@@ -77,6 +78,12 @@ def _chrome_exe(account):
         if c and Path(c).exists():
             return c
     raise BrowserStartError("Chrome not found; set chrome_path on the account or CHROME_PATH")
+
+
+def profile_port(account):
+    """The debugging port `open_chrome.py` uses for this profile: the same number every time, from the folder name.
+    The bot attaches to a Chrome open on it (so it can use a Chrome you started yourself)."""
+    return 9400 + zlib.crc32(account.profile_dir().name.lower().encode()) % 500
 
 
 def _port_up(port):
@@ -211,12 +218,13 @@ class BrowserSession:
         a = self.account
         self._pw = sync_playwright().start()
         try:
-            if _port_up(a.debug_port):
+            port = 0 if not a.debug_port else next((p for p in (a.debug_port, profile_port(a)) if _port_up(p)), 0)
+            if port:
                 try:
-                    browser = self._pw.chromium.connect_over_cdp(f"http://127.0.0.1:{a.debug_port}")
+                    browser = self._pw.chromium.connect_over_cdp(f"http://127.0.0.1:{port}")
                 except Exception as e:
                     raise BrowserStartError(
-                        f"a Chrome is open on port {a.debug_port} but could not be attached ({type(e).__name__}). "
+                        f"a Chrome is open on port {port} but could not be attached ({type(e).__name__}). "
                         f"Close that Chrome window and run again; the bot then starts Chrome itself.") from None
                 self.context = browser.contexts[0]
                 return self
