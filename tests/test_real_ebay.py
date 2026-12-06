@@ -184,6 +184,29 @@ def test_ebay_confirm_address_dialog_uses_the_recommended_address(page):
     assert "Emily Russo" in v.send_to_text(page)
 
 
+SLOW_REDRAW = """
+const drawn = closedView;
+closedView = function(){
+  if (!window.slow) return drawn();
+  document.getElementById('addr').innerHTML = '<p>Select a delivery address</p>';
+  setTimeout(drawn, 2500);
+};
+window.slow = false;
+closedView();
+</script></body></html>"""
+
+
+def test_ebay_waits_while_the_send_to_box_is_redrawn_after_the_address_is_added(page):
+    html = checkout().replace("closedView();\n</script></body></html>", SLOW_REDRAW)
+    serve_ebay(page, html)
+    page.goto(ITEM_URL)
+    v = eb.EbayAU(Account("e", "ebay_au", "au", "Profile 2"))
+    v.add_to_cart(page)
+    page.evaluate("window.slow = true")  # after Add the box says "Select a delivery address" for 2.5 s
+    v.fill_shipping(page, EbayLine())
+    assert "Emily Russo" in v.send_to_text(page)
+
+
 def test_ebay_paid_postage_within_7_days_when_free_is_too_slow(page):
     slow_free = ("Free delivery", "Get it by 12 – 14 Dec", "Standard Parcel Delivery", "")
     fast_paid = ("Est. delivery: 8 – 10 Dec", "Australia Post Express", "AU $5.99", "5.99")

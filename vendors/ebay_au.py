@@ -34,6 +34,8 @@ log = logging.getLogger("orderbot")
 
 DELIVERY_DAYS = 7
 CHECKOUT_WAIT_MS = 30000
+SEND_TO_WAIT_S = 20     # after adding the address, how long the Send to box may take to show it
+SEND_TO_TRIES = 15
 PAYPAL_WAIT_SECONDS = 90
 SUCCESS_WAIT_SECONDS = 150
 CARD_WANTED = r"american\s*express|\bamex\b"
@@ -82,9 +84,26 @@ class EbayAU(Ebay):
             log.info("      Send to already shows the customer's address")
         else:
             self.add_customer_address(page, line)
-        if not self.send_to_is_customer(page, line):
+        if not self.wait_for_customer_send_to(page, line):
             raise VendorError("the customer's address is not the Send to address; not ordered; Send to shows: "
-                              + self.send_to_text(page)[:200])
+                              + self.send_to_text(page)[:200] + "; " + _where(page))
+
+    def wait_for_customer_send_to(self, page, line):
+        """After the address is added eBay redraws the checkout: give it up to SEND_TO_WAIT_S seconds to show the
+        customer's address in the Send to box; when it opens the list of addresses instead, select the customer's."""
+        keys = [part.lower() for _, part in address_keys(line)]
+        deadline = time.monotonic() + SEND_TO_WAIT_S
+        for _ in range(SEND_TO_TRIES):
+            if self.send_to_is_customer(page, line):
+                return True
+            try:
+                picked = page.evaluate(_SELECT_CUSTOMER_JS, keys)
+            except Exception:
+                picked = False
+            settle(page, 1500 if picked else 1000)
+            if time.monotonic() > deadline:
+                break
+        return self.send_to_is_customer(page, line)
 
     def send_to_text(self, page):
         try:
@@ -146,13 +165,6 @@ class EbayAU(Ebay):
             problems = _form_alerts(page)
             raise VendorError("the address was not added" + (f"; eBay says: {problems}" if problems else "")
                               + "; not ordered")
-        if not self.send_to_is_customer(page, line):  # still on the list of addresses: select the customer's
-            try:
-                picked = page.evaluate(_SELECT_CUSTOMER_JS, [part.lower() for _, part in address_keys(line)])
-            except Exception:
-                picked = False
-            if picked:
-                settle(page, 1500)
 
     def _click_in_send_to(self, page, text):
         try:
