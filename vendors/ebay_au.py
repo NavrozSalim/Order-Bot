@@ -280,14 +280,21 @@ class EbayAU(Ebay):
         """
         self._done_page = page
         log.info("      payment: PayPal")
-        try:
-            picked = page.evaluate(_PICK_PAYPAL_JS)
-        except Exception:
-            picked = False
-        if not picked:
-            raise VendorError("payment option 'PayPal' not found; nothing paid; " + _where(page))
-        settle(page, 1500)
-        go = first_visible(page, PAY_WITH_PAYPAL, 15000)
+        go = None
+        for attempt in range(2):  # a real click on the PayPal option; once more when the button does not change
+            try:
+                picked = page.evaluate(_MARK_PAYPAL_JS)
+            except Exception:
+                picked = ""
+            if not picked:
+                raise VendorError("payment option 'PayPal' not found; nothing paid; " + _where(page))
+            if picked == "marked":
+                click_loc(page, page.locator("[data-orderbot-click]").first)
+            settle(page, 1500)
+            go = first_visible(page, PAY_WITH_PAYPAL, 10000)
+            if go is not None:
+                break
+            log.info("      'Pay with PayPal' not shown yet: choose PayPal again")
         if go is None:
             raise VendorError("'Pay with PayPal' not shown after choosing PayPal; nothing paid; " + _where(page))
         pause(page, 800, 1800)
@@ -338,7 +345,8 @@ class EbayAU(Ebay):
                     state = frame.evaluate(_PICK_CARD_JS, CARD_WANTED)
                 except Exception:
                     state = ""
-                if state == "clicked":
+                if state == "marked":
+                    click_loc(pp, frame.locator("[data-orderbot-click]").first)
                     settle(pp, 1500)
                     try:
                         state = frame.evaluate(_PICK_CARD_JS, CARD_WANTED)
@@ -483,7 +491,10 @@ CONFIRM_ADDRESS = ["button:text-is('Done')", "button:text-is('Confirm')", "butto
                    "button:text-is('Use this address')", "button:text-is('Apply')", "button:text-is('Select')"]
 KEEP_ENTERED = ["button:has-text('Use the address I entered')", "button:has-text('as entered')",
                 "button:has-text('Keep the address')", "button:has-text('Use original')"]
-PAY_WITH_PAYPAL = ["button:has-text('Pay with PayPal')", "[role=button]:has-text('Pay with PayPal')"]
+PAY_WITH_PAYPAL = ["button:has-text('Pay with PayPal')", "[role=button]:has-text('Pay with PayPal')",
+                   # "PayPal" may be a logo: the button's own text is then just "Pay with"
+                   r"button:text-matches('^\s*Pay with', 'i')", r"[role=button]:text-matches('^\s*Pay with', 'i')",
+                   "button[aria-label*='Pay with PayPal' i]"]
 PAYPAL_PAY = ["#payment-submit-btn", "[data-id='payment-submit-btn']", "button[data-testid='submit-button-initial']",
               "button:text-is('Pay')", "button:text-is('Pay Now')", "button:has-text('Complete Purchase')",
               "button:has-text('Agree and Pay')", "button:has-text('Pay AU$')", "button:has-text('Pay $')"]
@@ -601,19 +612,28 @@ _REVIEW_TEXT_JS = r"""() => {
   return h && h.parentElement ? h.parentElement.innerText.replace(/\s+/g, ' ') : '';
 }"""
 # "Pay with": choose PayPal (its radio when there is one, else the innermost box that says just "PayPal").
-_PICK_PAYPAL_JS = r"""() => {
+# "Pay with": mark the PayPal option for a real click ('marked'); 'chosen' when it is already selected; '' if none.
+_MARK_PAYPAL_JS = r"""() => {
+  const vis = e => { const r = e.getBoundingClientRect(), s = getComputedStyle(e);
+    return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none'; };
   const label = e => (e.innerText || e.getAttribute('aria-label') || '').trim();
+  const on = e => e.checked || ['true'].includes(e.getAttribute('aria-checked')) || e.getAttribute('aria-pressed') === 'true';
+  document.querySelectorAll('[data-orderbot-click]').forEach(e => e.removeAttribute('data-orderbot-click'));
   const radio = [...document.querySelectorAll('input[type=radio], [role=radio]')].find(r =>
     /^paypal$/i.test(label(r)) || /^(paypal\s*)+$/i.test(((document.querySelector('label[for="' + r.id + '"]')
       || r.closest('label') || r.parentElement || {}).innerText || '').trim()));
-  const boxes = [...document.querySelectorAll('button, [role=button], label, li, div')]
-    .filter(e => /^(paypal\s*)+$/i.test(label(e)));
-  const hit = radio || boxes[boxes.length - 1];
-  if (!hit) return false;
-  hit.click();
-  return true;
+  if (radio && on(radio)) return 'chosen';
+  // the option itself (a button / label / radio tile), else the innermost box that says just "PayPal"
+  const tiles = [...document.querySelectorAll('button, [role=button], [role=radio], label')]
+    .filter(e => vis(e) && /^(paypal\s*)+$/i.test(label(e)));
+  const boxes = [...document.querySelectorAll('li, div, span')].filter(e => vis(e) && /^(paypal\s*)+$/i.test(label(e)));
+  let hit = (radio && vis(radio) ? radio : null) || tiles[0] || boxes[boxes.length - 1];
+  if (!hit && radio) hit = radio.closest('label') || radio.parentElement;
+  if (!hit) return '';
+  hit.setAttribute('data-orderbot-click', '1');
+  return 'marked';
 }"""
-# PayPal "Pay with": 'checked' when the card row is selected, 'clicked' after selecting it, '' when not there.
+# PayPal "Pay with": 'checked' when the card row is selected, 'marked' for a real click, '' when not there.
 _PICK_CARD_JS = r"""(src) => {
   const re = new RegExp(src, 'i');
   for (const r of document.querySelectorAll('input[type=radio], [role=radio]')) {
@@ -625,8 +645,10 @@ _PICK_CARD_JS = r"""(src) => {
     }
     if (!re.test(text + ' ' + (r.getAttribute('aria-label') || ''))) continue;
     if (r.checked || r.getAttribute('aria-checked') === 'true') return 'checked';
-    r.click();
-    return 'clicked';
+    document.querySelectorAll('[data-orderbot-click]').forEach(e => e.removeAttribute('data-orderbot-click'));
+    const vis = e => { const q = e.getBoundingClientRect(); return q.width > 0 && q.height > 0; };
+    (vis(r) ? r : (r.closest('label') || box)).setAttribute('data-orderbot-click', '1');  // clicked for real
+    return 'marked';
   }
   return '';
 }"""

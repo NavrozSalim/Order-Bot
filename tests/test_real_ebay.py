@@ -310,6 +310,30 @@ def test_ebay_failure_message_shows_the_send_to_list(page):
     assert "Emily Russo" in text and "Select" in text and "Buyer Protection" not in text
 
 
+def strict_checkout():
+    """Like eBay's: the PayPal option ignores a script click, and "PayPal" on the button is only a logo."""
+    html = checkout()
+    for a, b in (('onclick="pickPay(this)"', 'onclick="if (event.isTrusted) pickPay(this)"'),
+                 ("b.innerText = 'Pay with PayPal';",
+                  "b.innerHTML = 'Pay with <img alt=\"\" width=\"60\" height=\"14\" src=\"data:image/gif;base64,R0lGODlhAQABAAAAACw=\">';")):
+        assert a in html
+        html = html.replace(a, b)
+    return html
+
+
+STRICT_PAYPAL = PAYPAL.replace('<input type="radio" name="fs" value="amex">',
+                               '<input type="radio" name="fs" value="amex" onclick="if (!event.isTrusted) event.preventDefault()">')
+
+
+def test_ebay_paypal_option_and_amex_need_real_clicks_and_the_button_shows_a_logo(page):
+    assert STRICT_PAYPAL != PAYPAL
+    v = to_review(page, strict_checkout(), STRICT_PAYPAL)
+    v.choose_delivery(page, EbayLine(), today=TODAY)
+    v.submit_order(page)
+    assert v.read_order_number(page) == "12-34567-89012"
+    assert "paid with amex" in v._done_page.inner_text("body")
+
+
 def test_ebay_paid_postage_within_7_days_when_free_is_too_slow(page):
     slow_free = ("Free delivery", "Get it by 12 – 14 Dec", "Standard Parcel Delivery", "")
     fast_paid = ("Est. delivery: 8 – 10 Dec", "Australia Post Express", "AU $5.99", "5.99")
