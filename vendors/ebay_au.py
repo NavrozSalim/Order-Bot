@@ -320,26 +320,48 @@ class EbayAU(Ebay):
         except Exception as e:
             log.info("      after Pay: %s: %s", type(e).__name__, str(e)[:150])
 
-    def paypal_signed_in(self, pp):
-        """A PayPal sign-in or security check: the person at the laptop does it; the bot never types a password."""
-        def blocked():
+    def paypal_check(self, pp):
+        """What PayPal asks of a person right now: 'password', 'code', 'sign-in' (email / mobile step), 'captcha',
+        'security check', or '' when nothing. Captchas inside a frame count; tiny invisible ones do not."""
+        try:
+            kind = pp.evaluate(_PAYPAL_CHECK_JS) or ""
+        except Exception:
+            kind = ""
+        if kind:
+            return kind
+        texts = [body_text(pp)]
+        for frame in (getattr(pp, "frames", None) or [])[1:]:
             try:
-                return (pp.locator("input[type=password]:visible").count() > 0
-                        or bool(PAYPAL_CHECK_RE.search(body_text(pp))))
+                texts.append(frame.inner_text("body"))
             except Exception:
-                return False
+                pass
+        m = PAYPAL_CHECK_RE.search(" ".join(texts))
+        return "security check" if m else ""
+
+    def paypal_signed_in(self, pp):
+        """A PayPal sign-in, code or captcha: the person at the laptop does it; the bot never types into PayPal and
+        never solves a captcha. They get the usual time (core.attention), then the bot carries on by itself."""
+        def blocked():
+            return bool(self.paypal_check(pp))
+        kind = ""
         for _ in range(3):  # PayPal may show its login form for a moment while it loads
-            if not blocked():
+            kind = self.paypal_check(pp)
+            if not kind:
                 return
             pp.wait_for_timeout(2000)
-        if wait_for_human(pp, "PayPal asks to sign in or for a security check (eBay AU profile)", blocked):
+        what = {"password": "a password", "code": "a one-time code", "sign-in": "to sign in (email or mobile)",
+                "captcha": "a captcha"}.get(kind, "a security check")
+        log.info("      PayPal asks for %s: waiting for the person at the laptop", what)
+        if wait_for_human(pp, f"PayPal asks for {what} (eBay AU profile)", blocked):
             settle(pp, 2000)
             return
-        raise ChallengeError("PayPal asks to sign in; nobody signed in on the laptop in time (nothing paid)")
+        raise ChallengeError(f"PayPal asked for {what}; nobody did it on the laptop in time (nothing paid)")
 
     def choose_card(self, pp):
-        """Tick the American Express card in PayPal's "Pay with" list (opening the full list when it is folded)."""
+        """Tick the American Express card in PayPal's "Pay with" list (opening the full list when it is folded).
+        A sign-in or captcha that shows up meanwhile is left to the person first."""
         for _ in range(3):
+            self.paypal_signed_in(pp)
             for frame in (getattr(pp, "frames", None) or [pp]):
                 try:
                     state = frame.evaluate(_PICK_CARD_JS, CARD_WANTED)
@@ -357,8 +379,9 @@ class EbayAU(Ebay):
                     return
             if not click_optional(pp, SHOW_ALL_METHODS, 2000):
                 pp.wait_for_timeout(2000)
+        shown = " ".join(body_text(pp).split())[:250]
         raise VendorError("the American Express card is not in PayPal's 'Pay with' list (or could not be ticked); "
-                          "nothing paid")
+                          f"nothing paid; PayPal shows: {shown}; " + _where(pp))
 
     def wait_for_success(self, ctx, page):
         """After Pay: back on eBay, its success page (the PayPal window closes)."""
@@ -499,8 +522,10 @@ PAYPAL_PAY = ["#payment-submit-btn", "[data-id='payment-submit-btn']", "button[d
               "button:text-is('Pay')", "button:text-is('Pay Now')", "button:has-text('Complete Purchase')",
               "button:has-text('Agree and Pay')", "button:has-text('Pay AU$')", "button:has-text('Pay $')"]
 SHOW_ALL_METHODS = ["a:has-text('Show all payment methods')", "button:has-text('Show all payment methods')"]
-PAYPAL_CHECK_RE = re.compile(r"(security check|verify it.s you|confirm it.s you|enter the code|log in to your paypal)",
-                             re.I)
+PAYPAL_CHECK_RE = re.compile(
+    r"(security check|security challenge|verify it.s you|confirm it.s you|verify (that )?you.re (a )?human|"
+    r"i.m not a robot|enter the code|we sent (you )?a (security )?code|one.time code|log in to your paypal|"
+    r"email or mobile number|email address or mobile number|solve (this|the) puzzle)", re.I)  # captchas: by their frame
 ITEM_COUNT_RE = re.compile(r"\bItems?\s*\((\d+)\)", re.I)
 ORDER_TOTAL_RE = re.compile(r"Order total\s*(?:AU)?\s*\$\s*([0-9][0-9,]*\.[0-9]{2})", re.I)
 SUCCESS_RE = re.compile(r"(order (?:is )?confirmed|thanks for your (?:order|purchase)|you.ve paid|order number)", re.I)
@@ -632,6 +657,23 @@ _MARK_PAYPAL_JS = r"""() => {
   if (!hit) return '';
   hit.setAttribute('data-orderbot-click', '1');
   return 'marked';
+}"""
+# What PayPal asks of a person: a password / code / email-or-mobile field, or a captcha frame big enough to see.
+_PAYPAL_CHECK_JS = r"""() => {
+  const vis = e => { const r = e.getBoundingClientRect(), s = getComputedStyle(e);
+    return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none'; };
+  const inputs = [...document.querySelectorAll('input')].filter(i => i.type !== 'hidden' && vis(i));
+  if (inputs.some(i => i.type === 'password' || i.name === 'login_password')) return 'password';
+  if (inputs.some(i => (i.autocomplete || '') === 'one-time-code' || /otp|security.?code/i.test(i.name + ' ' + i.id)))
+    return 'code';
+  if (inputs.some(i => i.type === 'email' || i.type === 'tel' && /phone|mobile|login/i.test(i.name + ' ' + i.id)
+      || ['email', 'login_email', 'login_phone'].includes(i.id) || ['login_email', 'login_phone'].includes(i.name)))
+    return 'sign-in';
+  const big = f => { const r = f.getBoundingClientRect(); return vis(f) && r.width >= 150 && r.height >= 60; };
+  if ([...document.querySelectorAll('iframe')].some(f => big(f)
+      && /captcha|challenge|arkose|funcaptcha|hcaptcha/i.test((f.src || '') + ' ' + (f.title || '') + ' ' + (f.name || ''))))
+    return 'captcha';
+  return '';
 }"""
 # PayPal "Pay with": 'checked' when the card row is selected, 'marked' for a real click, '' when not there.
 _PICK_CARD_JS = r"""(src) => {

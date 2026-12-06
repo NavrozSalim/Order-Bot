@@ -370,6 +370,55 @@ def test_ebay_paypal_sign_in_pays_nothing(page, monkeypatch):
     assert "/success" not in page.url
 
 
+PAYPAL_EMAIL_STEP = ("<html><body><h1>Pay with PayPal</h1><p>Enter your email address to get started.</p>"
+                     "<input type='email' id='email' placeholder='Email or mobile number'><button>Next</button>"
+                     "</body></html>")
+CAPTCHA_FRAME = ('<iframe id="cap" title="hCaptcha security challenge" src="about:blank" width="320" height="160">'
+                 '</iframe>')
+
+
+def person(monkeypatch, then):
+    """wait_for_human stand-in: the person does the PayPal step (``then(page)``); records what the bot asked."""
+    asked = []
+
+    def human(pg, problem, still_blocked, minutes=None):
+        asked.append(problem)
+        assert still_blocked()          # the bot waits while PayPal still asks
+        then(pg)
+        return not still_blocked()      # and only goes on once the page has changed
+    monkeypatch.setattr(eb, "wait_for_human", human)
+    return asked
+
+
+def test_ebay_paypal_email_step_waits_for_the_person_then_pays(page, monkeypatch):
+    asked = person(monkeypatch, lambda pg: pg.set_content(PAYPAL))
+    v = to_review(page, checkout(), PAYPAL_EMAIL_STEP)
+    v.choose_delivery(page, EbayLine(), today=TODAY)
+    v.submit_order(page)
+    assert asked and "sign in" in asked[0]
+    assert "paid with amex" in v._done_page.inner_text("body")
+
+
+def test_ebay_paypal_captcha_frame_waits_for_the_person_then_pays(page, monkeypatch):
+    asked = person(monkeypatch, lambda pg: pg.evaluate("document.getElementById('cap').remove()"))
+    v = to_review(page, checkout(), PAYPAL.replace("<h2>Pay with</h2>", CAPTCHA_FRAME + "<h2>Pay with</h2>"))
+    v.choose_delivery(page, EbayLine(), today=TODAY)
+    v.submit_order(page)
+    assert asked and "captcha" in asked[0]
+    assert "paid with amex" in v._done_page.inner_text("body")
+
+
+def test_ebay_paypal_invisible_recaptcha_and_its_notice_do_not_stop_the_bot(page, monkeypatch):
+    asked = person(monkeypatch, lambda pg: None)
+    quiet = PAYPAL.replace("<h2>Pay with</h2>", '<iframe title="reCAPTCHA" src="about:blank" width="1" height="1"></iframe>'
+                           "<p>This site is protected by reCAPTCHA.</p><h2>Pay with</h2>")
+    v = to_review(page, checkout(), quiet)
+    v.choose_delivery(page, EbayLine(), today=TODAY)
+    v.submit_order(page)
+    assert asked == []
+    assert "paid with amex" in v._done_page.inner_text("body")
+
+
 def test_ebay_paypal_without_amex_pays_nothing(page):
     no_amex = PAYPAL.replace("American Express® Qantas Business Rewards Card", "Visa Debit")
     v = to_review(page, checkout(), no_amex)
