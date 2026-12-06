@@ -21,9 +21,15 @@ copy portals.example.json portals.json        # local only, git-ignored
    the vendor. Optional per-account keys: `user_data_dir`, `debug_port` (default 9222 + position in the file),
    `chrome_path`.
 2. **Sign in to each bot profile once.** Every account and seller portal has its own folder
-   `chrome-profiles/<chrome_profile>` (separate from your normal Chrome). Open it with
-   `python open_profile.py "Amazon AU"`, sign in to the **website only** (not to Chrome / Google), save the card on
-   the vendor site, tick "remember me", and close the window. The bot starts Chrome on that folder itself (or
+   `chrome-profiles/<chrome_profile>` (separate from your normal Chrome). Open it with the shop's name, e.g.
+   `python open_profile.py "Profile 2" ebay` (or `amazon`, `costway`, `costco`, `vevor`, a web address, or nothing).
+   It opens the bot's own kind of Chrome with the sign-in the bot saved last time, opens the shop and says
+   "signed in as …", "NOT signed in" or "blocked page". Sign in to the **website only** (not to Chrome / Google),
+   tick "Stay signed in" / "remember me", and close the window: the sign-in is saved for the bot every 5 s and when
+   the window closes, also the shop's "session" sign-in that a plain Chrome window forgets on closing (`--plain`
+   opens the old plain window, nothing saved). Leave the command window open until Chrome is closed. A shop's
+   blocked / error page is reported as "blocked", not as "Sign-in needed" (signing in again does not help there).
+   The bot starts Chrome on that folder itself (or
    attaches when a Chrome is already open on the account's `debug_port`). It never logs in, never types a card
    number, and does not solve captchas or 2FA. Keep the window visible while the bot runs.
    Your normal Chrome profiles cannot be used directly: Chrome blocks automation on its default profile folder.

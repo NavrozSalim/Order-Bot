@@ -79,3 +79,30 @@ def test_nobody_signs_in_fails_the_line(monkeypatch):
     monkeypatch.setattr(attention, "wait_minutes", lambda: 0)
     with pytest.raises(ChallengeError, match="login wall"):
         EbayAU(Acct()).open_product(Page(signed_in_after=99), URL)
+
+
+class BlockedPage(Page):
+    """eBay's blocked page: its header has a "Sign in" link, but it is not the account being signed out."""
+
+    def __init__(self):
+        super().__init__(signed_in_after=999)
+
+    def title(self):
+        return "Pardon Our Interruption"
+
+    def inner_text(self, sel="body"):
+        return "Pardon Our Interruption... As you were browsing something about your browser made us think you were a bot."
+
+
+def test_blocked_page_is_not_reported_as_a_sign_in(monkeypatch):
+    quiet(monkeypatch)
+    v = EbayAU(Acct())
+    page = BlockedPage()
+    assert v.blocked(page) == "blocked"
+    told = []
+    monkeypatch.setattr("vendors.base.wait_for_human", lambda p, problem, still, minutes=None: told.append(problem) or False)
+    import pytest
+    from vendors.base import ChallengeError
+    with pytest.raises(ChallengeError, match="blocked the page .*not a sign-in problem"):
+        v.guard(page)
+    assert "blocked the page" in told[0] and "Sign-in needed" not in told[0]

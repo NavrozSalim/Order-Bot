@@ -254,7 +254,10 @@ class BrowserSession:
             if self._owns and self.context is not None:
                 self.save_cookies()
                 _FOLDERS.pop(id(self.context), None)
-                self.context.close()
+                try:
+                    self.context.close()
+                except Exception:
+                    pass  # the person already closed the Chrome window
         finally:
             if self._pw:
                 self._pw.stop()

@@ -460,12 +460,18 @@ class Vendor:
         return closed
 
     def blocked(self, page):
-        """'captcha' / '2fa' / 'sign-in' when the page needs a person, else None."""
+        """'captcha' / '2fa' / 'blocked' / 'sign-in' when the page needs a person, else None.
+
+        The shop's own error / "try again later" page is 'blocked', checked before signing in: that page often has a
+        "Sign in" link in its header, which is not the account being signed out (signing in again does not help).
+        """
         url = (page.url or "").lower()
         text = body_text(page).lower()
         for kind, pats in CHALLENGES:
             if any(p in text for p in pats):
                 return kind
+        if self.page_blocked(page):
+            return "blocked"
         if not self.allow_guest:
             try:
                 pw = page.locator("input[type=password]:visible").count()  # hidden sign-in popups do not count
@@ -511,7 +517,8 @@ class Vendor:
                 print("      signed in with Chrome's saved login", flush=True)
                 self._after_sign_in(page)
                 return
-        what = {"captcha": "Captcha", "2fa": "2-step verification code", "sign-in": "Sign-in needed"}.get(kind, kind)
+        what = {"captcha": "Captcha", "2fa": "2-step verification code", "sign-in": "Sign-in needed",
+                "blocked": "The shop blocked the page (its error page, not a sign-in problem)"}.get(kind, kind)
         vendor = self.name.replace("_", " ").upper()
         if wait_for_human(page, f"{what} on {vendor} ({self.account.chrome_profile} profile)",
                           lambda: self.blocked(page) is not None):
@@ -520,6 +527,9 @@ class Vendor:
             return
         if kind == "sign-in":
             raise ChallengeError("login wall; profile is not logged in (nobody signed in on the laptop in time)")
+        if kind == "blocked":
+            raise ChallengeError(f"{vendor} blocked the page (its error / 'try again later' page, not a sign-in "
+                                 "problem); nobody cleared it on the laptop in time")
         raise ChallengeError(f"{kind} challenge on page; nobody solved it on the laptop in time")
 
     # Phrases (lower case) of a shop's "blocked / try again later" error page. Empty = the shop has none.
