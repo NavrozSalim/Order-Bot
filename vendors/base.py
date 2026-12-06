@@ -536,6 +536,7 @@ class Vendor:
     blocked_page_phrases = []
     human_waited = False
     RELOADS = 3  # how many times a blocked page is reloaded, with a longer pause each time
+    RELOAD_PAUSE_MS = 0  # > 0: the same short pause before every reload instead of a longer one each time
 
     def page_blocked(self, page):
         """True when the page is the shop's error / blocked page instead of the product."""
@@ -561,7 +562,13 @@ class Vendor:
             if not self.page_blocked(page):
                 return
             log.info("      %s blocked the page; reload %d of %d", self.name, attempt, self.RELOADS)
-            pause(page, 6000 * attempt, 10000 * attempt)
+            if self.RELOAD_PAUSE_MS:
+                try:
+                    page.wait_for_timeout(self.RELOAD_PAUSE_MS)
+                except Exception:
+                    pass
+            else:
+                pause(page, 6000 * attempt, 10000 * attempt)
             try:
                 page.reload(wait_until="domcontentloaded")
             except Exception as first:
@@ -573,7 +580,8 @@ class Vendor:
                     if "closed" in str(e).lower():  # the window went away while blocked
                         raise PageBlockedError(f"the browser window closed while {self.name} blocked the page") from None
                     raise
-            settle(page)
+            if not self.RELOAD_PAUSE_MS:  # quick reloads: the page is looked at again right after the short pause
+                settle(page)
         if not self.page_blocked(page):
             return
         vendor = self.name.replace("_", " ").upper()

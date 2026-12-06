@@ -49,6 +49,8 @@ class EbayAU(Ebay):
     add_selectors = ["a#binBtn_btn", "a#binBtn_btn_1", "[data-testid='x-bin-action'] a",
                      "[data-testid='x-bin-action'] button", "a:text-is('Buy It Now')", "button:text-is('Buy It Now')",
                      "span:text-is('Buy It Now')"]
+    RELOADS = 10            # eBay's "Something went wrong" page: reload up to 10 times, half a second apart,
+    RELOAD_PAUSE_MS = 500   # and stop as soon as the page shows; then Chrome is closed and opened again
     order_re = re.compile(r"\b\d{2}-\d{5}-\d{5}\b")
 
     def set_delivery_postcode(self, page, line):

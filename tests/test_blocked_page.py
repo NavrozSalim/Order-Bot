@@ -44,8 +44,21 @@ def quiet(monkeypatch):
     monkeypatch.setattr(attention, "_beep", lambda: None)
 
 
+class SlowReloads(EbayAU):
+    """The way other shops are reloaded: 3 times, a longer pause each time."""
+    RELOADS, RELOAD_PAUSE_MS = 3, 0
+
+
+def test_ebay_reloads_quickly_up_to_ten_times_and_stops_when_the_page_shows():
+    assert (EbayAU.RELOADS, EbayAU.RELOAD_PAUSE_MS) == (10, 500)
+    page = Page(blocked_loads=5)
+    EbayAU(Acct()).reload_if_blocked(page)
+    assert page.reloads == 5 and not EbayAU(Acct()).page_blocked(page)
+    assert page.waited.count(500) == 5 and max(page.waited) == 500   # half a second before each reload, no long waits
+
+
 def test_blocked_page_is_reloaded_until_it_opens():
-    page, v = Page(blocked_loads=3), EbayAU(Acct())
+    page, v = Page(blocked_loads=3), SlowReloads(Acct())
     page.goto(page.url)  # first load blocked; reload 1 blocked; reload 2 opens
     v.reload_if_blocked(page)
     assert page.reloads == 2 and not v.page_blocked(page)

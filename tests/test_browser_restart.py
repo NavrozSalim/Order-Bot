@@ -69,3 +69,25 @@ def test_lazy_session_restart_closes_and_reopens():
     lazy.restart()
     lazy.get()
     assert opened == ["open", "close", "open"]
+
+
+def test_recheck_order_id_also_closes_chrome_and_tries_again(monkeypatch):
+    """Recheck order ID: three cycles in all (two restarts); the last one may wait for a person."""
+    seen, lazy, vendor = [], Lazy(), SimpleNamespace(block_restarts_left=0)
+    blocked = R.LineResult(status=R.ORDER_NOT_FOUND, error="PageBlockedError: EBAY AU blocked the page after 10 reloads")
+
+    def once(*a, **k):
+        seen.append(vendor.block_restarts_left)
+        return blocked
+    monkeypatch.setattr(pipeline, "_lookup", once)
+    monkeypatch.setattr(pipeline.time, "sleep", lambda s: None)
+    res = pipeline._lookup_with_restarts(None, None, vendor, lazy)
+    assert res.status == R.ORDER_NOT_FOUND and lazy.restarts == 2 and seen == [2, 1, 0]
+    assert vendor.block_restarts_left == 0
+
+
+def test_recheck_order_id_other_failures_do_not_restart(monkeypatch):
+    lazy, vendor = Lazy(), SimpleNamespace(block_restarts_left=0)
+    monkeypatch.setattr(pipeline, "_lookup", lambda *a: R.LineResult(status=R.ORDER_NOT_FOUND, error="no matching order"))
+    pipeline._lookup_with_restarts(None, None, vendor, lazy)
+    assert lazy.restarts == 0

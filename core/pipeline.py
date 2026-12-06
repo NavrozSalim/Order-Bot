@@ -172,7 +172,7 @@ def process_lines(lines, mapping, account, vendor, store, place, lazy, lookup=Fa
         log.info("---- line %d of %d: order %s sku %s qty %s", n, len(lines), line.order_id, line.sku,
                  getattr(line, "buy_qty", ""))
         began = time.monotonic()
-        res = (_lookup(line, mapping, vendor, lazy) if lookup
+        res = (_lookup_with_restarts(line, mapping, vendor, lazy) if lookup
                else _process(line, mapping, account, vendor, store, place, lazy))
         store.record(res)
         store.flush(lines)
@@ -393,6 +393,21 @@ def _process(line, mapping, account, vendor, store, place, lazy):
         vendor.block_restarts_left = BROWSER_RESTARTS - n
         res = _process_once(line, mapping, account, vendor, store, place, lazy)
         if not (res.status == R.FAILED and (res.error or "").startswith("PageBlockedError")) or n == BROWSER_RESTARTS:
+            break
+        log.info("      the shop blocked the page: closing Chrome and opening it again (%d of %d)", n + 1, BROWSER_RESTARTS)
+        lazy.restart()
+        time.sleep(RESTART_PAUSE_SECONDS * (n + 1))
+    vendor.block_restarts_left = 0
+    return res
+
+
+def _lookup_with_restarts(line, mapping, vendor, lazy):
+    """Recheck order ID with the same Chrome restarts as a purchase when the shop's blocked page will not go away."""
+    res = None
+    for n in range(BROWSER_RESTARTS + 1):
+        vendor.block_restarts_left = BROWSER_RESTARTS - n
+        res = _lookup(line, mapping, vendor, lazy)
+        if not (res.status == R.ORDER_NOT_FOUND and (res.error or "").startswith("PageBlockedError"))                 or n == BROWSER_RESTARTS:
             break
         log.info("      the shop blocked the page: closing Chrome and opening it again (%d of %d)", n + 1, BROWSER_RESTARTS)
         lazy.restart()
