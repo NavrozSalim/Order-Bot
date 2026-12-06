@@ -136,7 +136,10 @@ class EbayAU(Ebay):
             settle(page, 800)
             if first_visible(page, FIRST_NAME, 300) is None:
                 break
-            click_optional(page, KEEP_ENTERED, 800)  # eBay suggests a corrected address: keep the customer's
+            if click_optional(page, RECOMMENDED_ADDRESS, 500):  # "Confirm address": eBay's postal-checked version
+                log.info("      eBay suggests a corrected address: use it")
+            if not click_optional(page, USE_THIS_ADDRESS, 800):
+                click_optional(page, KEEP_ENTERED, 500)
         else:
             problems = _form_alerts(page)
             raise VendorError("the address was not added" + (f"; eBay says: {problems}" if problems else "")
@@ -426,6 +429,8 @@ POSTCODE = ["input[name='postalCode']", "#postalCode", "input[id*='postalCode' i
 PHONE = ["input[name='phoneNumber']", "#phoneNumber", "input[id*='phone' i]", "input[type=tel]",
          "label:has-text('Phone number')"]
 ADD_ADDRESS = ["button:text-is('Add')", "button[type=submit]:text-is('Add')"]
+RECOMMENDED_ADDRESS = ["label:has-text('We recommend')", "[role=radio]:has-text('We recommend')"]
+USE_THIS_ADDRESS = ["button:has-text('Use this address')"]
 KEEP_ENTERED = ["button:has-text('Use the address I entered')", "button:has-text('as entered')",
                 "button:has-text('Keep the address')", "button:has-text('Use original')"]
 PAY_WITH_PAYPAL = ["button:has-text('Pay with PayPal')", "[role=button]:has-text('Pay with PayPal')"]

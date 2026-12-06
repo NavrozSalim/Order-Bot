@@ -161,6 +161,29 @@ def test_ebay_buy_it_now_new_address_free_postage_paypal_amex(page):
     assert "paid with amex" in v._done_page.inner_text("body")
 
 
+CONFIRM_DIALOG = r"""
+window.origAdd = addAddr;
+addAddr = function(){
+  if (!v('firstName') || !v('addressLine1')) return;
+  document.body.insertAdjacentHTML('beforeend', '<div role="dialog" id="dlg"><h2>Confirm address</h2>'
+    + '<label><input type="radio" name="pick" id="rec" checked> We recommend 3 Kanuna Place</label>'
+    + '<label><input type="radio" name="pick" id="own"> You provided</label>'
+    + '<button onclick="window.recommended = document.getElementById(\'rec\').checked; '
+    + 'document.getElementById(\'dlg\').remove(); window.origAdd()">Use this address</button></div>');
+};
+closedView();
+</script></body></html>"""
+
+
+def test_ebay_confirm_address_dialog_uses_the_recommended_address(page):
+    html = checkout().replace("closedView();\n</script></body></html>", CONFIRM_DIALOG)
+    assert "Confirm address" in html
+    v = to_review(page, html)
+    assert page.evaluate("window.recommended") is True
+    assert page.evaluate("window.saved")["street"] == "5 Gresham Street"
+    assert "Emily Russo" in v.send_to_text(page)
+
+
 def test_ebay_paid_postage_within_7_days_when_free_is_too_slow(page):
     slow_free = ("Free delivery", "Get it by 12 – 14 Dec", "Standard Parcel Delivery", "")
     fast_paid = ("Est. delivery: 8 – 10 Dec", "Australia Post Express", "AU $5.99", "5.99")

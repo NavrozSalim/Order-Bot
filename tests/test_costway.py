@@ -100,6 +100,7 @@ def test_bot_profile_keeps_session_cookies(tmp_path):
     keep_session_cookies(acct)
     data = json.loads(prefs.read_text())
     assert data["session"]["restore_on_startup"] == 1 and data["profile"]["name"] == "x"
+    assert data["autofill"]["profile_enabled"] is False  # no "Save address?" bubble over a shop's address form
 
 
 class FlakyLoc:

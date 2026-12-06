@@ -106,9 +106,11 @@ def keep_session_cookies(account):
     except Exception:
         return  # unreadable Preferences: leave Chrome's file alone
     session = data.setdefault("session", {})
-    if session.get("restore_on_startup") == 1:
+    autofill = data.setdefault("autofill", {})
+    if session.get("restore_on_startup") == 1 and autofill.get("profile_enabled") is False:
         return
     session["restore_on_startup"] = 1
+    autofill["profile_enabled"] = False  # no "Save address?" bubble over a shop's address form
     prefs.parent.mkdir(parents=True, exist_ok=True)
     prefs.write_text(json.dumps(data), encoding="utf-8")
 
