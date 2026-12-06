@@ -216,18 +216,26 @@ closedView = function(){
   } else drawn2();
 };
 listView = function(){
+  if (window.ebaylist) {  // like eBay's: rows, "Select | Edit", hidden screen-reader words, real clicks only
+    const clip = 'position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap';
+    document.getElementById('addr').innerHTML = '<p>Select a delivery address</p>' + addrs.map((a, i) =>
+      `<div class="row"><div><p>${a.n}</p><p>${a.s}</p><p>${a.c}</p><p>Australia</p><p>${a.p}</p></div>`
+      + `<div><a href="#" onclick="if (event.isTrusted) pickAddr(${i}); return false">Select<span style="${clip}"> ${a.n}, ${a.s}</span></a>`
+      + ` | <a href="#">Edit</a></div></div>`).join('');
+    return;
+  }
   if (!window.radios) return listed();
   window.chosen = null;
   document.getElementById('addr').innerHTML = '<div role="dialog"><h3>Select a delivery address</h3>' + addrs.map((a, i) =>
     `<div class="row"><label><input type="radio" name="addr" onclick="window.chosen=${i}"> ${a.n} ${a.s} ${a.c} Australia</label></div>`
     ).join('') + '<button onclick="if (window.chosen !== null) pickAddr(window.chosen)">Done</button></div>';
 };
-window.nosel = false; window.radios = false;
+window.nosel = false; window.radios = false; window.ebaylist = false;
 closedView();
 </script></body></html>"""
 
 
-def unselected_checkout(page, radios):
+def unselected_checkout(page, radios, ebaylist=False):
     html = checkout().replace("closedView();\n</script></body></html>", UNSELECTED)
     serve_ebay(page, html)
     page.goto(ITEM_URL)
@@ -236,7 +244,8 @@ def unselected_checkout(page, radios):
     # The customer's address was just added and saved, but eBay left Send to on "Select a delivery address".
     page.evaluate("addrs.forEach(a => a.sel = false); addrs.push({n: 'Emily Russo', s: '5 Gresham Street', "
                   "c: 'Sydney, NSW 2000', p: '0451132734'});"
-                  f"window.nosel = true; window.radios = {'true' if radios else 'false'}; closedView()")
+                  f"window.nosel = true; window.radios = {'true' if radios else 'false'}; "
+                  f"window.ebaylist = {'true' if ebaylist else 'false'}; closedView()")
     return v
 
 
@@ -251,6 +260,35 @@ def test_ebay_address_list_with_radio_buttons_and_a_done_button(page):
     v = unselected_checkout(page, radios=True)
     assert v.wait_for_customer_send_to(page, EbayLine())
     assert "Emily Russo" in v.send_to_text(page)
+
+
+def test_ebay_list_like_the_real_one_select_link_with_hidden_words_needs_a_real_click(page):
+    v = unselected_checkout(page, radios=False, ebaylist=True)
+    assert v.wait_for_customer_send_to(page, EbayLine())
+    assert "Emily Russo" in v.send_to_text(page) and "Jess" not in v.send_to_text(page)
+
+
+def test_ebay_change_is_only_clicked_inside_send_to(page):
+    page.set_content("<section><h2>Pay with</h2><button onclick=\"window.wrong = true\">Change</button></section>"
+                     "<section><h2>Send to</h2><p>Select a delivery address</p></section>")
+    v = eb.EbayAU(Account("e", "ebay_au", "au", "Profile 2"))
+    assert v._click_in_send_to(page, "Change", strict=True) is False
+    assert page.evaluate("window.wrong") is None
+
+
+def test_ebay_failure_message_shows_the_send_to_list(page):
+    v = unselected_checkout(page, radios=False, ebaylist=True)
+    page.evaluate("listView()")
+    line = EbayLine()
+    line.postcode, line.address1 = "9999", "1 Nowhere Road"   # not in the list
+    eb.SEND_TO_TRIES, old = 2, eb.SEND_TO_TRIES
+    try:
+        assert not v.wait_for_customer_send_to(page, line)
+    finally:
+        eb.SEND_TO_TRIES = old
+    assert v.address_list_seen
+    text = v.address_list_text(page)
+    assert "Emily Russo" in text and "Select" in text and "Buyer Protection" not in text
 
 
 def test_ebay_paid_postage_within_7_days_when_free_is_too_slow(page):

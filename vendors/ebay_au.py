@@ -86,30 +86,41 @@ class EbayAU(Ebay):
             self.add_customer_address(page, line)
         if not self.wait_for_customer_send_to(page, line):
             raise VendorError("the customer's address is not the Send to address; not ordered; Send to shows: "
-                              + self.send_to_text(page)[:200] + "; address list: " + self.address_list_text(page)[:300]
+                              + self.send_to_text(page)[:120]
+                              + ("; the list of addresses was open but the customer's address was not in it"
+                                 if getattr(self, "address_list_seen", False) else "")
+                              + "; Send to section: " + self.address_list_text(page)[:400]
                               + "; " + _where(page))
 
     def wait_for_customer_send_to(self, page, line):
         """After the address is added eBay may leave Send to on "Select a delivery address": open the list with
-        Change and choose the customer's address (a "Select" link, or its radio button and a confirm button).
-        Up to SEND_TO_WAIT_S seconds; the order is only bought when Send to shows the customer's address."""
+        the Change under Send to and choose the customer's address (its "Select" link, or its radio button and a
+        confirm button), with a real click. Up to SEND_TO_WAIT_S seconds; the order is only bought when Send to
+        shows the customer's address."""
         keys = [part.lower() for _, part in address_keys(line)]
         deadline = time.monotonic() + SEND_TO_WAIT_S
         opened = 0
+        self.address_list_seen = False
         for _ in range(SEND_TO_TRIES):
             if self.send_to_is_customer(page, line):
                 return True
             try:
-                picked = page.evaluate(_SELECT_CUSTOMER_JS, keys)
+                picked = page.evaluate(_MARK_CUSTOMER_JS, keys) or ""
             except Exception:
                 picked = ""
             if picked in ("select", "radio", "chosen"):
                 log.info("      Send to: choose the customer's address (%s)", picked)
+                if picked != "chosen":
+                    click_loc(page, page.locator("[data-orderbot-click]").first)
                 settle(page, 1000)
                 if picked != "select":
                     click_optional(page, CONFIRM_ADDRESS, 1500)
                 settle(page, 1500)
-            elif opened < 2 and "select a delivery address" in self.send_to_text(page).lower()                     and self._click_in_send_to(page, "Change"):
+            elif picked == "list":  # the list is open but the customer's address is not (yet) in it
+                self.address_list_seen = True
+                settle(page, 1000)
+            elif opened < 2 and "select a delivery address" in self.send_to_text(page).lower() \
+                    and self._click_in_send_to(page, "Change", strict=True):
                 opened += 1
                 log.info("      Send to: Change (open the list of addresses)")
                 settle(page, 1500)
@@ -186,9 +197,10 @@ class EbayAU(Ebay):
             raise VendorError("the address was not added" + (f"; eBay says: {problems}" if problems else "")
                               + "; not ordered")
 
-    def _click_in_send_to(self, page, text):
+    def _click_in_send_to(self, page, text, strict=False):
+        """Click the button / link ``text`` of the Send to section; strict: never one elsewhere on the page."""
         try:
-            found = page.evaluate(_MARK_IN_SEND_TO_JS, text)
+            found = page.evaluate(_MARK_IN_SEND_TO_JS, [text, strict])
         except Exception:
             found = False
         if not found:
@@ -489,7 +501,7 @@ _SEND_TO_JS = r"""() => {
   return (box ? box.innerText : '').replace(/\s+/g, ' ').trim();
 }"""
 # Mark the button / link with exactly ``text`` in the Send to section (or anywhere, when the section has none).
-_MARK_IN_SEND_TO_JS = r"""(text) => {
+_MARK_IN_SEND_TO_JS = r"""([text, strict]) => {
   const vis = e => { const r = e.getBoundingClientRect(), s = getComputedStyle(e);
     return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none'; };
   document.querySelectorAll('[data-orderbot-click]').forEach(e => e.removeAttribute('data-orderbot-click'));
@@ -497,8 +509,11 @@ _MARK_IN_SEND_TO_JS = r"""(text) => {
   const h = [...document.querySelectorAll('h1,h2,h3,h4,div,span')].find(e => (e.innerText || '').trim() === 'Send to');
   let scope = document;
   if (h) { let box = h.parentElement;
-    for (let k = 0; k < 5 && box; k++) { if ([...box.querySelectorAll('a,button,[role=button]')].some(own)) { scope = box; break; }
+    for (let k = 0; k < 5 && box; k++) {
+      if (box.querySelectorAll('h1,h2,h3').length > 1) break;  // reached the next section (Pay with, Review order)
+      if ([...box.querySelectorAll('a,button,[role=button]')].some(own)) { scope = box; break; }
       box = box.parentElement; } }
+  if (strict && scope === document) return false;
   const hit = [...scope.querySelectorAll('a, button, [role=button]')].find(own);
   if (!hit) return false;
   hit.setAttribute('data-orderbot-click', '1');
@@ -515,16 +530,25 @@ _UNTICK_PRIMARY_JS = r"""() => {
   return box.checked ? 'stuck' : 'unticked';
 }"""
 # On the list of addresses: click "Select" of the one with the customer's postcode, number and street.
-_SELECT_CUSTOMER_JS = r"""(keys) => {
+_MARK_CUSTOMER_JS = r"""(keys) => {
   const norm = t => ' ' + (t || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim() + ' ';
-  const has = box => box && keys.every(p => norm(box.innerText).includes(' ' + p + ' '));
+  const has = box => !!box && keys.every(p => norm(box.innerText || box.textContent).includes(' ' + p + ' '));
   const vis = e => { const r = e.getBoundingClientRect(), s = getComputedStyle(e);
     return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none'; };
-  for (const b of document.querySelectorAll('a, button')) {
-    if ((b.innerText || '').trim() !== 'Select') continue;
+  document.querySelectorAll('[data-orderbot-click]').forEach(e => e.removeAttribute('data-orderbot-click'));
+  const mark = e => { e.setAttribute('data-orderbot-click', '1'); };
+  // "Select" links of the list (their text may carry hidden screen-reader words: "Select John Hare, 69 ...").
+  const label = e => ((e.innerText || e.textContent || '') + ' ' + (e.getAttribute('aria-label') || '')).trim();
+  const selects = [...document.querySelectorAll('a, button, [role=button], [role=link]')].filter(e =>
+    vis(e) && label(e).length < 160 && /^select\b/i.test(label(e)) && !/^select a /i.test(label(e)));
+  for (const b of selects) {
     let box = b.parentElement;
-    for (let k = 0; k < 4 && box && !/\d{4}/.test(box.innerText || ''); k++) box = box.parentElement;
-    if (has(box)) { b.click(); return 'select'; }
+    for (let k = 0; k < 6 && box; k++) {
+      if (selects.filter(o => box.contains(o)).length > 1) { box = null; break; }  // two rows: too far up
+      if (has(box)) break;
+      box = box.parentElement;
+    }
+    if (has(box)) { mark(b); return 'select'; }
   }
   // A list with a radio button per address: the radio whose own row holds the customer's postcode, number and street.
   for (const r of document.querySelectorAll('input[type=radio], [role=radio]')) {
@@ -536,15 +560,24 @@ _SELECT_CUSTOMER_JS = r"""(keys) => {
     }
     if (!has(box) || !vis(r) && !vis(box)) continue;
     if (r.checked || r.getAttribute('aria-checked') === 'true') return 'chosen';
-    (vis(r) ? r : box).click();
+    mark(vis(r) ? r : box);
     return 'radio';
   }
-  return '';
+  return selects.length ? 'list' : '';
 }"""
 # What the open list of addresses (a pop-up, else the Send to box) says, for the failure message.
 _ADDRESS_LIST_TEXT_JS = r"""() => {
-  const d = [...document.querySelectorAll('[role=dialog], [aria-modal=true]')].find(e => (e.innerText || '').trim());
-  return ((d && d.innerText) || '').replace(/\s+/g, ' ').trim();
+  const vis = e => { const r = e.getBoundingClientRect(), s = getComputedStyle(e);
+    return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none'; };
+  const clean = t => (t || '').replace(/\s+/g, ' ').trim();
+  const d = [...document.querySelectorAll('[role=dialog], [aria-modal=true]')].find(e => vis(e) && clean(e.innerText));
+  if (d) return 'pop-up: ' + clean(d.innerText);
+  const h = [...document.querySelectorAll('h1,h2,h3,h4,div,span')].find(e => (e.innerText || '').trim() === 'Send to');
+  if (!h) return '';
+  let box = h.parentElement;
+  for (let k = 0; k < 5 && box && !/\b(edit|select)\b.*\d{4}|\d{4}.*\b(edit|select)\b/is.test(box.innerText || ''); k++)
+    box = box.parentElement;
+  return clean(box ? box.innerText : '');
 }"""
 # Postage options: each radio with its own row's text (payment methods have no date and are dropped later).
 _POSTAGE_ROWS_JS = r"""() => [...document.querySelectorAll('input[type=radio]')].map((r, index) => {
