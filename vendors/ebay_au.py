@@ -86,24 +86,44 @@ class EbayAU(Ebay):
             self.add_customer_address(page, line)
         if not self.wait_for_customer_send_to(page, line):
             raise VendorError("the customer's address is not the Send to address; not ordered; Send to shows: "
-                              + self.send_to_text(page)[:200] + "; " + _where(page))
+                              + self.send_to_text(page)[:200] + "; address list: " + self.address_list_text(page)[:300]
+                              + "; " + _where(page))
 
     def wait_for_customer_send_to(self, page, line):
-        """After the address is added eBay redraws the checkout: give it up to SEND_TO_WAIT_S seconds to show the
-        customer's address in the Send to box; when it opens the list of addresses instead, select the customer's."""
+        """After the address is added eBay may leave Send to on "Select a delivery address": open the list with
+        Change and choose the customer's address (a "Select" link, or its radio button and a confirm button).
+        Up to SEND_TO_WAIT_S seconds; the order is only bought when Send to shows the customer's address."""
         keys = [part.lower() for _, part in address_keys(line)]
         deadline = time.monotonic() + SEND_TO_WAIT_S
+        opened = 0
         for _ in range(SEND_TO_TRIES):
             if self.send_to_is_customer(page, line):
                 return True
             try:
                 picked = page.evaluate(_SELECT_CUSTOMER_JS, keys)
             except Exception:
-                picked = False
-            settle(page, 1500 if picked else 1000)
+                picked = ""
+            if picked in ("select", "radio", "chosen"):
+                log.info("      Send to: choose the customer's address (%s)", picked)
+                settle(page, 1000)
+                if picked != "select":
+                    click_optional(page, CONFIRM_ADDRESS, 1500)
+                settle(page, 1500)
+            elif opened < 2 and "select a delivery address" in self.send_to_text(page).lower()                     and self._click_in_send_to(page, "Change"):
+                opened += 1
+                log.info("      Send to: Change (open the list of addresses)")
+                settle(page, 1500)
+            else:
+                settle(page, 1000)
             if time.monotonic() > deadline:
                 break
         return self.send_to_is_customer(page, line)
+
+    def address_list_text(self, page):
+        try:
+            return page.evaluate(_ADDRESS_LIST_TEXT_JS) or ""
+        except Exception:
+            return ""
 
     def send_to_text(self, page):
         try:
@@ -445,6 +465,8 @@ PHONE = ["input[name='phoneNumber']", "#phoneNumber", "input[id*='phone' i]", "i
 ADD_ADDRESS = ["button:text-is('Add')", "button[type=submit]:text-is('Add')"]
 RECOMMENDED_ADDRESS = ["label:has-text('We recommend')", "[role=radio]:has-text('We recommend')"]
 USE_THIS_ADDRESS = ["button:has-text('Use this address')"]
+CONFIRM_ADDRESS = ["button:text-is('Done')", "button:text-is('Confirm')", "button:text-is('Save')",
+                   "button:text-is('Use this address')", "button:text-is('Apply')", "button:text-is('Select')"]
 KEEP_ENTERED = ["button:has-text('Use the address I entered')", "button:has-text('as entered')",
                 "button:has-text('Keep the address')", "button:has-text('Use original')"]
 PAY_WITH_PAYPAL = ["button:has-text('Pay with PayPal')", "[role=button]:has-text('Pay with PayPal')"]
@@ -495,13 +517,34 @@ _UNTICK_PRIMARY_JS = r"""() => {
 # On the list of addresses: click "Select" of the one with the customer's postcode, number and street.
 _SELECT_CUSTOMER_JS = r"""(keys) => {
   const norm = t => ' ' + (t || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim() + ' ';
+  const has = box => box && keys.every(p => norm(box.innerText).includes(' ' + p + ' '));
+  const vis = e => { const r = e.getBoundingClientRect(), s = getComputedStyle(e);
+    return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none'; };
   for (const b of document.querySelectorAll('a, button')) {
     if ((b.innerText || '').trim() !== 'Select') continue;
     let box = b.parentElement;
     for (let k = 0; k < 4 && box && !/\d{4}/.test(box.innerText || ''); k++) box = box.parentElement;
-    if (box && keys.every(p => norm(box.innerText).includes(' ' + p + ' '))) { b.click(); return true; }
+    if (has(box)) { b.click(); return 'select'; }
   }
-  return false;
+  // A list with a radio button per address: the radio whose own row holds the customer's postcode, number and street.
+  for (const r of document.querySelectorAll('input[type=radio], [role=radio]')) {
+    let box = r.parentElement;
+    for (let k = 0; k < 6 && box; k++) {
+      if (box.querySelectorAll('input[type=radio], [role=radio]').length > 1) { box = null; break; }
+      if (has(box)) break;
+      box = box.parentElement;
+    }
+    if (!has(box) || !vis(r) && !vis(box)) continue;
+    if (r.checked || r.getAttribute('aria-checked') === 'true') return 'chosen';
+    (vis(r) ? r : box).click();
+    return 'radio';
+  }
+  return '';
+}"""
+# What the open list of addresses (a pop-up, else the Send to box) says, for the failure message.
+_ADDRESS_LIST_TEXT_JS = r"""() => {
+  const d = [...document.querySelectorAll('[role=dialog], [aria-modal=true]')].find(e => (e.innerText || '').trim());
+  return ((d && d.innerText) || '').replace(/\s+/g, ' ').trim();
 }"""
 # Postage options: each radio with its own row's text (payment methods have no date and are dropped later).
 _POSTAGE_ROWS_JS = r"""() => [...document.querySelectorAll('input[type=radio]')].map((r, index) => {

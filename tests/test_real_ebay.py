@@ -207,6 +207,52 @@ def test_ebay_waits_while_the_send_to_box_is_redrawn_after_the_address_is_added(
     assert "Emily Russo" in v.send_to_text(page)
 
 
+UNSELECTED = r"""
+const drawn2 = closedView, listed = listView;
+closedView = function(){
+  if (window.nosel && !addrs.some(a => a.sel)) {
+    document.getElementById('addr').innerHTML = '<p>Select a delivery address</p>'
+      + '<a href="#" onclick="listView();return false">Change</a>';
+  } else drawn2();
+};
+listView = function(){
+  if (!window.radios) return listed();
+  window.chosen = null;
+  document.getElementById('addr').innerHTML = '<div role="dialog"><h3>Select a delivery address</h3>' + addrs.map((a, i) =>
+    `<div class="row"><label><input type="radio" name="addr" onclick="window.chosen=${i}"> ${a.n} ${a.s} ${a.c} Australia</label></div>`
+    ).join('') + '<button onclick="if (window.chosen !== null) pickAddr(window.chosen)">Done</button></div>';
+};
+window.nosel = false; window.radios = false;
+closedView();
+</script></body></html>"""
+
+
+def unselected_checkout(page, radios):
+    html = checkout().replace("closedView();\n</script></body></html>", UNSELECTED)
+    serve_ebay(page, html)
+    page.goto(ITEM_URL)
+    v = eb.EbayAU(Account("e", "ebay_au", "au", "Profile 2"))
+    v.add_to_cart(page)
+    # The customer's address was just added and saved, but eBay left Send to on "Select a delivery address".
+    page.evaluate("addrs.forEach(a => a.sel = false); addrs.push({n: 'Emily Russo', s: '5 Gresham Street', "
+                  "c: 'Sydney, NSW 2000', p: '0451132734'});"
+                  f"window.nosel = true; window.radios = {'true' if radios else 'false'}; closedView()")
+    return v
+
+
+def test_ebay_send_to_left_on_select_a_delivery_address_opens_the_list_and_selects_the_customer(page):
+    v = unselected_checkout(page, radios=False)
+    assert "Select a delivery address" in v.send_to_text(page)
+    assert v.wait_for_customer_send_to(page, EbayLine())
+    assert "Emily Russo" in v.send_to_text(page) and "Jess" not in v.send_to_text(page)
+
+
+def test_ebay_address_list_with_radio_buttons_and_a_done_button(page):
+    v = unselected_checkout(page, radios=True)
+    assert v.wait_for_customer_send_to(page, EbayLine())
+    assert "Emily Russo" in v.send_to_text(page)
+
+
 def test_ebay_paid_postage_within_7_days_when_free_is_too_slow(page):
     slow_free = ("Free delivery", "Get it by 12 – 14 Dec", "Standard Parcel Delivery", "")
     fast_paid = ("Est. delivery: 8 – 10 Dec", "Australia Post Express", "AU $5.99", "5.99")
