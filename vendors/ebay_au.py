@@ -144,9 +144,11 @@ class EbayAU(Ebay):
 
     def send_to_is_customer(self, page, line):
         """The Send to box (closed, one address) shows the customer's postcode, house number and street."""
-        words = re.findall(r"[a-z0-9]+", self.send_to_text(page).lower())
-        if "select" in words or words.count("edit") > 1:  # the list of addresses is open: not decided yet
-            return False
+        # eBay may leave "Select a delivery address" above the chosen address: that line is not the list.
+        shown = re.sub(r"select a delivery address", " ", self.send_to_text(page).lower())
+        words = re.findall(r"[a-z0-9]+", shown)
+        if "select" in words or words.count("edit") > 1 or words.count("australia") > 1:
+            return False  # the list of addresses is open (Select / Edit links, several addresses): not decided yet
         text = " " + " ".join(words) + " "
         keys = address_keys(line)
         return bool(keys) and all(f" {part.lower()} " in text for _, part in keys)
@@ -496,8 +498,13 @@ SUCCESS_RE = re.compile(r"(order (?:is )?confirmed|thanks for your (?:order|purc
 _SEND_TO_JS = r"""() => {
   const h = [...document.querySelectorAll('h1,h2,h3,h4,div,span')].find(e => (e.innerText || '').trim() === 'Send to');
   if (!h) return '';
+  // Climb to the box that holds the address; the "Select a delivery address" line does not count as one.
+  const rest = e => (e.innerText || '').replace(/send to|select a delivery address/gi, '').trim().length;
   let box = h.parentElement;
-  for (let k = 0; k < 4 && box && (box.innerText || '').trim().length < 25; k++) box = box.parentElement;
+  for (let k = 0; k < 4 && box && rest(box) < 25; k++) {
+    if (box.parentElement && box.parentElement.querySelectorAll('h1,h2,h3').length > 1) break;  // next section
+    box = box.parentElement;
+  }
   return (box ? box.innerText : '').replace(/\s+/g, ' ').trim();
 }"""
 # Mark the button / link with exactly ``text`` in the Send to section (or anywhere, when the section has none).

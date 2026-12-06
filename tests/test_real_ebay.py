@@ -212,8 +212,12 @@ const drawn2 = closedView, listed = listView;
 closedView = function(){
   if (window.nosel && !addrs.some(a => a.sel)) {
     document.getElementById('addr').innerHTML = '<p>Select a delivery address</p>'
-      + '<a href="#" onclick="listView();return false">Change</a>';
-  } else drawn2();
+      + '<a href="#" onclick="window.changes = (window.changes || 0) + 1; listView(); return false">Change</a>';
+  } else {
+    drawn2();
+    // eBay may leave the "Select a delivery address" line above the address it now shows
+    if (window.keepline) document.getElementById('addr').insertAdjacentHTML('afterbegin', '<p>Select a delivery address</p>');
+  }
 };
 listView = function(){
   if (window.ebaylist) {  // like eBay's: rows, "Select | Edit", hidden screen-reader words, real clicks only
@@ -266,6 +270,21 @@ def test_ebay_list_like_the_real_one_select_link_with_hidden_words_needs_a_real_
     v = unselected_checkout(page, radios=False, ebaylist=True)
     assert v.wait_for_customer_send_to(page, EbayLine())
     assert "Emily Russo" in v.send_to_text(page) and "Jess" not in v.send_to_text(page)
+
+
+def test_ebay_select_a_delivery_address_line_left_above_the_chosen_address(page):
+    v = unselected_checkout(page, radios=False, ebaylist=True)
+    page.evaluate("window.keepline = true")
+    assert v.wait_for_customer_send_to(page, EbayLine())
+    shown = v.send_to_text(page)
+    assert "Select a delivery address" in shown and "Emily Russo" in shown and "Jess" not in shown
+    assert page.evaluate("window.changes") == 1   # the list was opened once, not again after choosing
+
+
+def test_ebay_open_list_is_never_taken_for_the_chosen_address(page):
+    v = unselected_checkout(page, radios=False, ebaylist=True)
+    page.evaluate("listView()")   # the list shows the customer's address among others, nothing chosen yet
+    assert not v.send_to_is_customer(page, EbayLine())
 
 
 def test_ebay_change_is_only_clicked_inside_send_to(page):
