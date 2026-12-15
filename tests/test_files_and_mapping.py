@@ -26,6 +26,20 @@ def test_reverb_normalisation(tmp_path):
     assert (l.state_code, l.postcode, l.phone) == ("OH", "04301", "5550100001")
 
 
+def test_reverb_layout_from_the_app_for_etsy_and_reverb_orders(tmp_path):
+    """The app sends US Etsy and Reverb orders in the Reverb layout: blank phone / line 2 stay blank, ZIPs stay whole."""
+    rows = [reverb_row(oid="5000000001", sku="SSL-E1-NEW", **{"Buyer Phone": "", "Buyer Address 2": "",
+                       "Buyer Address 1": "828 Example St, Unit 1015", "Buyer State": "NJ",
+                       "Buyer Postal Code": "08081", "Buyer Country": "US", "Order Source": "etsy"}),
+            reverb_row(oid="90000001", sku="ARSL-R1-U", **{"Buyer Phone": "'+1 203-555-0100'",
+                       "Buyer Postal Code": "93103-3005", "Buyer State": "CA"})]
+    p = write_xlsx(tmp_path / "r.xlsx", H["reverb"], rows)
+    etsy, rev = load_orders(p, "reverb", US.marketplaces)
+    assert (etsy.phone, etsy.address2, etsy.postcode, etsy.state_code, etsy.buyable) == ("", "", "08081", "NJ", True)
+    assert etsy.address1 == "828 Example St, Unit 1015"
+    assert (rev.phone, rev.postcode, rev.state_code) == ("2035550100", "93103-3005", "CA")
+
+
 def test_wrong_marketplace_rejected(tmp_path):
     rev = write_xlsx(tmp_path / "r.xlsx", H["reverb"], [reverb_row()])
     kog = write_xlsx(tmp_path / "k.xlsx", H["kogan"], [kogan_row()])

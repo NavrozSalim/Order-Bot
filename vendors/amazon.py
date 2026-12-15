@@ -84,7 +84,9 @@ class Amazon(Vendor):
         # Country first and only when it differs: choosing a country redraws the form and clears it.
         self.set_country(page, line)
         fill_field(page, _inp("enterAddressFullName"), line.ship_name, "full name")
-        fill_field(page, _inp("enterAddressPhoneNumber"), line.phone, "phone")
+        # A blank phone (Etsy files have none) is left blank; when Amazon insists on one, "Use this address"
+        # reports Amazon's own message and the order stops there.
+        fill_field(page, _inp("enterAddressPhoneNumber"), line.phone, "phone", required=bool(line.phone))
         fill_field(page, _inp("enterAddressLine1"), line.address1, "address 1")
         self.pick_suggestion(page, [line.address1[:10]])  # street autocomplete: keep what was typed if none
         log.info("      address 2 / postcode")
