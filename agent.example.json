@@ -1,6 +1,7 @@
 {
   "server": "https://your-app.example.com",
   "token": "",
+  "regions": ["au"],
   "poll_seconds": 5,
   "progress_seconds": 20,
   "human_wait_minutes": 2,

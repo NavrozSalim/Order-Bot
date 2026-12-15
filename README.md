@@ -41,6 +41,17 @@ copy portals.example.json portals.json        # local only, git-ignored
    into `chrome-profiles/<same name>`, so `"chrome_profile": "Profile 4"` works. The copy is a snapshot.
 3. Costco AU needs an active member login. Vevor may use guest checkout.
 
+## AU laptop and US laptop
+
+Each laptop runs its own agent (`run_agent.bat`) with its own `agent.json` and its own order-bot token:
+
+* AU laptop: `"regions": ["au"]`, plus the AU VPN (`vpn_account`, `vpn_ip`).
+* US laptop: `"regions": ["us"]` and `"vpn_account": ""` (no AU VPN).
+
+The web app then hands each laptop only the orders of stores in its country. A laptop without `regions` takes jobs of
+every country, so set it on both as soon as two laptops run. A job of the other country (from a web app that is not
+yet updated) is refused before Chrome opens, and nothing is bought.
+
 ## Commands
 
 ```

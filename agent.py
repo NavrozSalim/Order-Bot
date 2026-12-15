@@ -59,7 +59,28 @@ def load_config(path=ROOT / "agent.json"):
     cfg["token"] = os.environ.get("ORDERBOT_TOKEN") or cfg["token"]
     if not cfg["server"] or not cfg["token"]:
         raise SystemExit("Set server and token in agent.json (copy agent.example.json).")
+    cfg["regions"] = parse_regions(cfg.get("regions"))
     return cfg
+
+
+def parse_regions(value):
+    """agent.json "regions": ["us"] on the US laptop, ["au"] on the AU laptop (both: ["us", "au"]).
+
+    The server then hands this laptop only orders of stores in those countries. Missing or empty: every
+    country, as before (only safe when a single laptop runs the order bot).
+    """
+    if value in (None, "", []):
+        return []
+    items = value.replace(",", " ").split() if isinstance(value, str) else list(value)
+    out = []
+    for item in items:
+        key = str(item).strip().lower()
+        key = {"usa": "us", "aus": "au", "australia": "au"}.get(key, key)
+        if key not in SCRIPTS:
+            raise SystemExit(f'agent.json "regions" has {item!r}: use "us" and/or "au", e.g. "regions": ["us"].')
+        if key not in out:
+            out.append(key)
+    return out
 
 
 def _kill_tree(proc):
@@ -160,8 +181,11 @@ class Agent:
         return self.cfg["server"] + path
 
     def next_job(self):
+        params = {"kinds": KINDS}
+        if self.cfg.get("regions"):
+            params["regions"] = ",".join(self.cfg["regions"])
         r = self.http.get(self.url("/api/v1/ingest/order-bot/next-job/"), headers=self.headers,
-                          params={"kinds": KINDS}, timeout=30)
+                          params=params, timeout=30)
         r.raise_for_status()
         data = r.json()
         return data if data.get("job_id") else None
@@ -258,7 +282,26 @@ class Agent:
         self._complete(job, 1, text, out)
         return 1
 
+    def refuse_other_region(self, job):
+        """A job for a country this laptop does not buy for (a server not yet updated ignores "regions"):
+        stop it before anything opens. Returns the exit code, or None to go on."""
+        regions = self.cfg.get("regions") or []
+        region = str(job.get("region") or "").lower()
+        if not regions or region in regions:
+            return None
+        text = (f"This laptop buys {', '.join(r.upper() for r in regions)} orders only (agent.json \"regions\"); "
+                f"this is a {region.upper() or 'unknown country'} job. Nothing was bought or fetched. "
+                f"Run it again so the {region.upper()} laptop takes it.")
+        self.say(f"  {text}")
+        out = self.root / "work" / job["job_id"] / "output"
+        out.mkdir(parents=True, exist_ok=True)
+        self._complete(job, 1, text, out)
+        return 1
+
     def run_job(self, job):
+        refused = self.refuse_other_region(job)
+        if refused is not None:
+            return refused
         refused = self.refuse_off_vpn(job)
         if refused is not None:
             return refused
@@ -359,6 +402,12 @@ class Agent:
         self.say(("  " if ok else "  WARNING: ") + msg + ("" if ok else " Jobs will be stopped until it is connected."))
         self.say(f"Order bot laptop agent polling {self.cfg['server']} (Ctrl+C to stop). "
                  f"This window is also saved in {self.log_dir}")
+        if self.cfg.get("regions"):
+            self.say(f"  Buys orders of {' and '.join(r.upper() for r in self.cfg['regions'])} stores only "
+                     f"(agent.json \"regions\").")
+        else:
+            self.say('  Buys orders of every country. With an AU and a US laptop, set "regions" in agent.json '
+                     '(["au"] or ["us"]) on each.')
         failing = False
         while True:
             try:
