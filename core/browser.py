@@ -8,6 +8,8 @@ import json
 import zlib
 import os
 import shutil
+import subprocess
+import sys
 import time
 import urllib.request
 from dataclasses import dataclass
@@ -92,6 +94,35 @@ def _port_up(port):
         return True
     except Exception:
         return False
+
+
+def short_error(e, limit=220):
+    """One clean line for an exception: Playwright's multi-line "Call log:" is cut off, whitespace is collapsed."""
+    text = " ".join(str(e).split())
+    text = text.split(" Call log:")[0].strip()
+    return text[:limit]
+
+
+def chrome_on_profile(folder):
+    """How many Chrome processes are running on this profile folder (0 when none, or when it cannot be told).
+
+    Only counts; nothing is closed. Used to tell the operator whether another Chrome is holding the profile.
+    """
+    if sys.platform != "win32":
+        return 0
+    wanted = str(folder).replace("'", "''")
+    script = ("(Get-CimInstance Win32_Process -Filter \"Name='chrome.exe'\" | "
+              f"Where-Object {{ $_.CommandLine -like '*{wanted}*' }} | Measure-Object).Count")
+    try:
+        out = subprocess.run(["powershell", "-NoProfile", "-Command", script], capture_output=True, text=True,
+                             timeout=20).stdout.strip()
+        return int(out or 0)
+    except Exception:
+        return 0
+
+
+LAUNCH_TRIES = 2
+LAUNCH_RETRY_WAIT = 6  # seconds: a Chrome from the run before may still be shutting down
 
 
 def keep_session_cookies(account):
@@ -233,16 +264,31 @@ class BrowserSession:
             pdir = a.profile_dir()
             pdir.mkdir(parents=True, exist_ok=True)
             keep_session_cookies(a)
-            try:
-                self.context = self._pw.chromium.launch_persistent_context(
-                    str(pdir), executable_path=_chrome_exe(a), headless=False, no_viewport=True,
-                    accept_downloads=True, args=launch_args(a), ignore_default_args=["--enable-automation"])
-            except BrowserStartError:
-                raise
-            except Exception as e:
+            last = None
+            for attempt in range(1, LAUNCH_TRIES + 1):
+                try:
+                    self.context = self._pw.chromium.launch_persistent_context(
+                        str(pdir), executable_path=_chrome_exe(a), headless=False, no_viewport=True,
+                        accept_downloads=True, args=launch_args(a), ignore_default_args=["--enable-automation"])
+                    break
+                except BrowserStartError:
+                    raise
+                except Exception as e:
+                    last = e
+                    if attempt < LAUNCH_TRIES:
+                        print(f"      Chrome did not start ({short_error(e, 120)}); trying once more in "
+                              f"{LAUNCH_RETRY_WAIT} s", flush=True)
+                        time.sleep(LAUNCH_RETRY_WAIT)
+            if self.context is None:
+                open_now = chrome_on_profile(pdir)
+                why = (f"{open_now} Chrome process(es) are already open on this profile. Close that Chrome window "
+                       "(also one hidden in the taskbar or tray), then run again."
+                       if open_now else
+                       "No other Chrome is using the profile; check that Chrome is installed and the profile folder "
+                       "is not locked or read-only.")
                 raise BrowserStartError(
-                    f"could not start Chrome on profile {pdir} ({type(e).__name__}: {str(e)[:200]}). "
-                    f"Close any Chrome window using this profile and try again.") from None
+                    f"could not start Chrome on profile {pdir} ({type(last).__name__}: {short_error(last)}). "
+                    f"{why}") from None
             self._owns = True
             _FOLDERS[id(self.context)] = pdir
             n = restore_session_cookies(self.context, pdir)
