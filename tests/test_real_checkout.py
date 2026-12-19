@@ -511,8 +511,9 @@ function save() {
 </script></body></html>"""
 
 
-def _run_book(page, monkeypatch, keep):
+def _run_book(page, monkeypatch, keep, edit=False):
     monkeypatch.setattr(amz, "keep_addresses", lambda: keep)
+    monkeypatch.setattr(amz, "edit_addresses", lambda: edit)
     serve(page, {"/gp/cart/view.html": AMZ_CART, "/checkout/entry/cart": AMZ_CONTINUE, "/checkout/p/address": AMZ_EDIT_BOOK,
                  "/checkout/p/review": AMZ_REVIEW})
     v = AmazonAU(Account("a", "amazon_au", "au", "Default"))
@@ -549,6 +550,13 @@ def test_amazon_adds_new_address_when_every_address_is_kept(page, monkeypatch):
 def test_amazon_without_keep_list_never_edits(page, monkeypatch):
     v, rows = _run_book(page, monkeypatch, [])
     assert v.edited_address == "" and len(rows) == 4 and "Greg Hearne" in rows[1]
+
+
+def test_amazon_edit_addresses_setting_edits_the_top_address_without_a_keep_list(page, monkeypatch):
+    v, rows = _run_book(page, monkeypatch, [], edit=True)
+    assert v.edited_address == "Nisha Sharma"                    # the top (last used) address
+    assert len(rows) == 3                                         # nothing added
+    assert "Ange N" in rows[0] and "65 Somerset Grove" in rows[0] and "Nisha" not in rows[0]
 
 
 # Back on the saved-address list after Amazon's error page: the list draws a few seconds late and the

@@ -485,6 +485,14 @@ class Vendor:
                 return "sign-in"
         return None
 
+    def phone_for_form(self, line):
+        """What goes in the address form's phone box. US shops: the customer's ZIP code (5 digits), never the
+        customer's phone number. Other shops: the customer's phone (blank stays blank)."""
+        if self.region == "us":
+            digits = re.sub(r"\D", "", line.postcode or "")
+            return digits[:5] or (line.postcode or "")
+        return line.phone or ""
+
     def signed_out(self, page):
         """True when this page shows the account is signed out (e.g. a "Sign in" link in the header)."""
         return False

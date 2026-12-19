@@ -100,8 +100,8 @@ class Ebay(Vendor):
         fill_field(page, ["input[name='city']", "#city"], line.city, "city")
         choose_state(page, ["select[name='stateOrProvince']", "#stateOrProvince", "input[name='stateOrProvince']"], line)
         fill_field(page, ["input[name='postalCode']", "#postalCode"], line.postcode, "postcode")
-        fill_field(page, ["input[name='phoneNumber']", "#phoneNumber"], line.phone, "phone",
-                   required=bool(line.phone))  # Etsy orders have no phone: leave it blank
+        phone = self.phone_for_form(line)  # eBay US: the customer's ZIP code, never their phone number
+        fill_field(page, ["input[name='phoneNumber']", "#phoneNumber"], phone, "phone", required=bool(phone))
         click_required(page, ["button:has-text('Done')", "button:has-text('Save')", "button:has-text('Ship to this address')"],
                        "save address")
         settle(page)

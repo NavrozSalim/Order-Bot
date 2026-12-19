@@ -84,9 +84,11 @@ class Amazon(Vendor):
         # Country first and only when it differs: choosing a country redraws the form and clears it.
         self.set_country(page, line)
         fill_field(page, _inp("enterAddressFullName"), line.ship_name, "full name")
-        # A blank phone (Etsy files have none) is left blank; when Amazon insists on one, "Use this address"
-        # reports Amazon's own message and the order stops there.
-        fill_field(page, _inp("enterAddressPhoneNumber"), line.phone, "phone", required=bool(line.phone))
+        # Amazon US: the customer's ZIP code goes in the phone box, never their phone number. Amazon AU: the
+        # customer's phone; a blank one (Etsy files have none) is left blank, and when Amazon insists on one,
+        # "Use this address" reports Amazon's own message and the order stops there.
+        phone = self.phone_for_form(line)
+        fill_field(page, _inp("enterAddressPhoneNumber"), phone, "phone", required=bool(phone))
         fill_field(page, _inp("enterAddressLine1"), line.address1, "address 1")
         self.pick_suggestion(page, [line.address1[:10]])  # street autocomplete: keep what was typed if none
         log.info("      address 2 / postcode")
@@ -270,13 +272,15 @@ class Amazon(Vendor):
         """On the list of saved addresses: click "Edit address" on an old customer's address so the new
         customer's address is typed over it (the account does not fill up with addresses).
 
-        Never an address whose row shows a name from ``keep_addresses`` (agent.json); with no such list,
-        nothing is edited and a new address is added as before. Done once per order.
+        Amazon lists the address used last at the top, so that is the one edited. Never an address whose row shows
+        a name from ``keep_addresses`` (agent.json). Switched on by a keep list or by agent.json
+        "edit_addresses": true; with neither, nothing is edited and a new address is added as before. Done once
+        per order.
         """
         if getattr(self, "_edit_tried", False):
             return False
         keep = keep_addresses()
-        if not keep:
+        if not keep and not edit_addresses():
             return False
         try:
             name = page.evaluate(_EDIT_ADDRESS_JS, keep)
@@ -330,11 +334,10 @@ class Amazon(Vendor):
             raise VendorError("could not set country") from None
         settle(page, 2500)  # the form is drawn again for the country
 
-    @staticmethod
-    def refill_cleared(page, line):
+    def refill_cleared(self, page, line):
         """Right before "Use this address": type again any field that is empty (a redraw can clear it)."""
         for name, value, what in (("enterAddressFullName", line.ship_name, "full name"),
-                                  ("enterAddressPhoneNumber", line.phone, "phone"),
+                                  ("enterAddressPhoneNumber", self.phone_for_form(line), "phone"),
                                   ("enterAddressLine1", line.address1, "address 1"),
                                   ("enterAddressPostalCode", line.postcode, "postcode")):
             if value and not _value(page, _inp(name)):
@@ -1108,6 +1111,23 @@ def keep_addresses():
     except Exception:
         pass
     return [n.strip() for n in names if n and n.strip()]
+
+
+def edit_addresses():
+    """agent.json "edit_addresses": true = edit the last-used saved address for each order instead of adding a new
+    one, even with no keep_addresses list."""
+    import json
+
+    from core.browser import ROOT
+
+    try:
+        data = json.loads((ROOT / "agent.json").read_text(encoding="utf-8-sig"))
+    except Exception:
+        return False
+    value = data.get("edit_addresses", False)
+    if isinstance(value, str):
+        return value.strip().lower() in ("1", "true", "yes", "on")
+    return bool(value)
 
 
 # Saved-address list: click "Edit address" on the first address whose row shows none of the kept names.
