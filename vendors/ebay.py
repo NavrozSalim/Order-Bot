@@ -1,9 +1,12 @@
 """eBay US. The URL is the exact variation; Buy It Now goes straight to checkout (no cart)."""
+import logging
 import re
 
 from core.address import split_name
-from .base import (Vendor, VendorError, body_text, choose_state, click_optional, click_required, fill_field,
-                   first_visible, settle)
+from .base import (Vendor, VendorError, body_text, choose_state, click_loc, click_optional, click_required, fill_field,
+                   find_required, first_visible, settle)
+
+log = logging.getLogger("orderbot")
 
 
 class Ebay(Vendor):
@@ -18,8 +21,32 @@ class Ebay(Vendor):
     stock_selectors = ["#qtySubTxt", ".d-quantity__availability", "[data-testid='x-quantity'] .x-quantity__availability"]
     price_selectors = [".x-price-primary .ux-textspans", "[data-testid='x-price-primary']", "[itemprop='price']",
                        "#prcIsum"]
-    qty_selectors = ["#qtyTextBox", "input[name='quantity']", "[data-testid='x-quantity'] input"]
-    add_selectors = ["a#binBtn_btn", "a:has-text('Buy It Now')", "button:has-text('Buy It Now')"]
+    qty_selectors = ["#qtyInput", "#qtyTextBox", "input[name='quantity']", "[data-testid='x-quantity'] input",
+                     "input.x-quantity__input"]
+    # Buy It Now as eBay draws it now (the same item page on eBay US and AU): the x-bin-action box, the old
+    # binBtn ids, then the exact words. Exact text only: "Buy now, pay later may be available" sits right above it.
+    add_selectors = ["a#binBtn_btn", "a#binBtn_btn_1", "[data-testid='x-bin-action'] a",
+                     "[data-testid='x-bin-action'] button", "a:text-is('Buy It Now')", "button:text-is('Buy It Now')",
+                     "span:text-is('Buy It Now')", "a:text-is('Buy it now')", "button:text-is('Buy it now')"]
+
+    def add_to_cart(self, page):
+        """Buy It Now. When it is not found, the error lists the buy box's own buttons (Add to cart, Make offer,
+        Place bid ...) and says when the item has no Buy It Now at all, instead of the page header's buttons."""
+        self.dismiss_popups(page)
+        loc = find_required(page, self.add_selectors)
+        if loc is None:
+            try:
+                box = page.evaluate(_BUY_BOX_JS) or []
+            except Exception:
+                box = []
+            url = (page.url or "").split("?")[0]
+            raise VendorError("Buy It Now not found on the eBay item page; nothing bought; "
+                              + (f"buy box shows: {', '.join(box)}" if box else "no buy box buttons found")
+                              + f"; page {url}")
+        log.info("      click Buy It Now")
+        click_loc(page, loc)
+        settle(page)
+        self.guard(page)
     order_re = re.compile(r"\b\d{2}-\d{5}-\d{5}\b")
     place_selectors = ["button[data-test-id='CONFIRM_AND_PAY_BUTTON']", "button:has-text('Confirm and pay')"]
 
@@ -117,3 +144,21 @@ class Ebay(Vendor):
     def read_order_number(self, page):
         m = self.order_re.search(body_text(page))
         return m.group(0) if m else None
+
+
+# The item's buy box buttons for an error message: "Buy It Now [a#binBtn_btn_1]", "Add to cart [...]".
+_BUY_BOX_JS = r"""() => {
+  const vis = e => { const r = e.getBoundingClientRect(), s = getComputedStyle(e);
+    return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none'; };
+  const words = /buy it now|add to cart|make offer|place bid|see details|sold out|out of stock|ended/i;
+  const out = [];
+  for (const e of document.querySelectorAll('a, button, [role=button], .x-buybox span, .vim span')) {
+    const t = (e.innerText || '').trim().replace(/\s+/g, ' ');
+    if (!t || t.length > 40 || !words.test(t) || !vis(e)) continue;
+    const id = e.id ? '#' + e.id : (e.closest('[data-testid]') ? e.closest('[data-testid]').getAttribute('data-testid') : '');
+    const s = t + (id ? ' [' + e.tagName.toLowerCase() + ' ' + id + ']' : '');
+    if (!out.includes(s)) out.push(s);
+    if (out.length >= 10) break;
+  }
+  return out;
+}"""

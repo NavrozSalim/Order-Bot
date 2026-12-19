@@ -428,6 +428,53 @@ def test_ebay_paypal_without_amex_pays_nothing(page):
     assert "/success" not in page.url
 
 
+EBAY_US_ITEM = """<html><body><div id="gh"><a href="#">Hi WE!</a><button>Expand Cart</button></div>
+<h1>Wall Mount Bracket</h1><div class="x-price-primary"><span class="ux-textspans">US $16.00</span></div>
+<label>Quantity: <input id="qtyTextBox" value="1"></label> <span>10 available</span>
+<div class="x-buybox"><p>Buy now, pay later may be available</p>
+<ul><li><div data-testid="x-bin-action"><a class="ux-call-to-action fake-btn" href="https://pay.ebay.com/rxo?action=create&item=370591359366">
+<span class="ux-call-to-action__cell"><span class="ux-call-to-action__text">Buy It Now</span></span></a></div></li>
+<li><div data-testid="x-atc-action"><a class="ux-call-to-action" href="#"><span>Add to cart</span></a></div></li></ul></div>
+</body></html>"""
+EBAY_US_AUCTION = EBAY_US_ITEM.replace(
+    """<div data-testid="x-bin-action"><a class="ux-call-to-action fake-btn" href="https://pay.ebay.com/rxo?action=create&item=370591359366">
+<span class="ux-call-to-action__cell"><span class="ux-call-to-action__text">Buy It Now</span></span></a></div>""",
+    """<div data-testid="x-bid-action"><a href="#"><span>Place bid</span></a></div>""")
+
+
+def serve_us(page, item):
+    pages = {"www.ebay.com/itm/": item, "pay.ebay.com/rxo": "<html><body><h1>Checkout</h1></body></html>"}
+
+    def handler(route):
+        for k, body in pages.items():
+            if k in route.request.url:
+                return route.fulfill(status=200, content_type="text/html", body=body)
+        return route.fulfill(status=404, content_type="text/html", body="<html><body>not found</body></html>")
+    page.context.route("**/*", handler)
+
+
+def test_ebay_us_buy_it_now_in_the_new_buy_box_is_clicked(page, monkeypatch):
+    import vendors.ebay as ebay_us
+    monkeypatch.setattr(ebay_us, "settle", fast_settle)
+    serve_us(page, EBAY_US_ITEM)
+    page.goto("https://www.ebay.com/itm/370591359366")
+    v = ebay_us.Ebay(Account("e", "ebay", "us", "eBay US"))
+    v.set_quantity(page, 2)
+    v.add_to_cart(page)
+    assert "pay.ebay.com/rxo" in page.url
+
+
+def test_ebay_us_item_without_buy_it_now_says_what_the_buy_box_shows(page, monkeypatch):
+    import vendors.ebay as ebay_us
+    monkeypatch.setattr(ebay_us, "settle", fast_settle)
+    serve_us(page, EBAY_US_AUCTION)
+    page.goto("https://www.ebay.com/itm/370591359366")
+    v = ebay_us.Ebay(Account("e", "ebay", "us", "eBay US"))
+    with pytest.raises(base.VendorError, match="Buy It Now not found") as e:
+        v.add_to_cart(page)
+    assert "Place bid" in str(e.value) and "Hi WE" not in str(e.value)
+
+
 def test_ebay_phone_without_country_code():
     assert eb._phone("+61451132734") == "0451132734"
     assert eb._phone("0409 415 245") == "0409415245"
