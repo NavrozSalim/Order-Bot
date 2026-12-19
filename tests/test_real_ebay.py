@@ -482,9 +482,9 @@ def test_ebay_phone_without_country_code():
 
 def test_captcha_frames_are_seen_but_not_the_invisible_recaptcha_badge(page):
     from vendors.ebay import Ebay
-    page.set_content("<html><body><h1>Checkout</h1><iframe title='reCAPTCHA' "
-                     "src='https://www.google.com/recaptcha/api2/anchor?size=invisible' width='256' height='60'></iframe>"
-                     "</body></html>")
+    page.set_content("<html><body><h1>Checkout</h1><iframe title='reCAPTCHA' "   # Google's address, without loading it
+                     "src='about:blank#recaptcha/api2/anchor?size=invisible' width='256' height='60'></iframe>"
+                     "</body></html>", wait_until="domcontentloaded")
     assert Ebay.challenge(page) is None
     page.set_content("<html><body><h1>Pardon Our Interruption</h1><iframe title='Widget containing checkbox for hCaptcha "
                      "security challenge' src='about:blank' width='300' height='80'></iframe></body></html>")
