@@ -539,6 +539,25 @@ def test_ebay_us_checkout_ship_to_zip_in_phone_box_and_saved_card(page, monkeypa
     assert v.read_order_number(page) == "12-34567-89012"
 
 
+def test_ebay_us_select_a_shipping_address_line_above_the_chosen_address(page, monkeypatch):
+    """The real eBay US page after Add: "Ship to / Select a shipping address" and below it the customer's address."""
+    import vendors.ebay_us as us
+    monkeypatch.setattr(us, "settle", fast_settle)
+    keep_line = us_checkout().replace("document.getElementById('addr').innerHTML = `<p>${a.n}</p>",
+                                      "document.getElementById('addr').innerHTML = `<p>Select a shipping address</p><p>${a.n}</p>")
+    assert "Select a shipping address" in keep_line
+    pages = {"www.ebay.com/itm/": EBAY_US_ITEM, "pay.ebay.com/rxo": keep_line}
+    page.context.route("**/*", lambda route: route.fulfill(
+        status=200, content_type="text/html",
+        body=next((pages[k] for k in pages if k in route.request.url), "<html><body>not found</body></html>")))
+    page.goto("https://www.ebay.com/itm/370591359366")
+    v = us.EbayUS(Account("e", "ebay", "us", "eBay US"))
+    v.add_to_cart(page)
+    v.fill_shipping(page, UsLine())   # no error: the line above the address is not the list
+    shown = v.send_to_text(page)
+    assert "Select a shipping address" in shown and "Dana Hill" in shown and "Jess" not in shown
+
+
 def test_ebay_us_without_a_payment_setting_pays_nothing(page, monkeypatch):
     import vendors.ebay_us as us
     monkeypatch.setattr(us, "payment_setting", lambda: "")

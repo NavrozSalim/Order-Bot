@@ -119,7 +119,7 @@ class EbayAU(Ebay):
             elif picked == "list":  # the list is open but the customer's address is not (yet) in it
                 self.address_list_seen = True
                 settle(page, 1000)
-            elif opened < 2 and "select a delivery address" in self.send_to_text(page).lower() \
+            elif opened < 2 and re.search(r"select an? (delivery|shipping) address", self.send_to_text(page).lower()) \
                     and self._click_in_send_to(page, "Change", strict=True):
                 opened += 1
                 log.info("      Send to: Change (open the list of addresses)")
@@ -144,8 +144,9 @@ class EbayAU(Ebay):
 
     def send_to_is_customer(self, page, line):
         """The Send to box (closed, one address) shows the customer's postcode, house number and street."""
-        # eBay may leave "Select a delivery address" above the chosen address: that line is not the list.
-        shown = re.sub(r"select a delivery address", " ", self.send_to_text(page).lower())
+        # eBay may leave "Select a delivery address" (eBay US: "Select a shipping address") above the chosen
+        # address: that line is not the list.
+        shown = re.sub(r"select an? (delivery|shipping) address", " ", self.send_to_text(page).lower())
         words = re.findall(r"[a-z0-9]+", shown)
         if "select" in words or words.count("edit") > 1 or words.count(self.COUNTRY_WORD) > 1:
             return False  # the list of addresses is open (Select / Edit links, several addresses): not decided yet
@@ -535,7 +536,7 @@ _SEND_TO_JS = r"""() => {
   const h = [...document.querySelectorAll('h1,h2,h3,h4,div,span')].find(e => /^(send|ship) to$/i.test((e.innerText || '').trim()));
   if (!h) return '';
   // Climb to the box that holds the address; the "Select a delivery address" line does not count as one.
-  const rest = e => (e.innerText || '').replace(/(send|ship) to|select a delivery address/gi, '').trim().length;
+  const rest = e => (e.innerText || '').replace(/(send|ship) to|select an? (delivery|shipping) address/gi, '').trim().length;
   let box = h.parentElement;
   for (let k = 0; k < 4 && box && rest(box) < 25; k++) {
     if (box.parentElement && box.parentElement.querySelectorAll('h1,h2,h3').length > 1) break;  // next section
