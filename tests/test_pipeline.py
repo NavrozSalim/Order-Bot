@@ -210,3 +210,44 @@ def test_agent_lookup_job_command(tmp_path):
     cmd = build_command({"region": "au", "marketplace": "kogan", "account": "a", "place": True, "kind": "lookup_order"},
                         "python", tmp_path)
     assert "--lookup-orders" in cmd and "--place" not in cmd
+
+
+class PriceVendor(FakeVendor):
+    price_selectors = ["#price"]
+
+
+READ_HTML = PRODUCT_HTML.replace("<input", '<span id="price">$24.50</span><input')
+
+
+def test_read_products_reports_price_and_stock_and_buys_nothing(tmp_path):
+    code, sess, out = run_au(tmp_path, [kogan_row("K1", "K-1", Quantity=2)], [("K-1", "amazon_au", AMZ, "")],
+                             extra=["--read-products", "--place"], html=READ_HTML, vendor=PriceVendor)
+    assert code == 0
+    row = sheet(out / "kogan-remaining.xlsx")[0]
+    assert (row["status"], row["stock_seen"], row["vendor_price"], row["error"] or "") == ("product_read", 7, 24.5, "")
+    assert FakeVendor.submits == 0 and all("add" not in p.clicks for p in sess.pages)
+
+
+def test_read_products_says_when_the_price_is_not_on_the_page(tmp_path):
+    code, sess, out = run_au(tmp_path, [kogan_row("K1", "K-1")], [("K-1", "amazon_au", AMZ, "")],
+                             extra=["--read-products"], vendor=PriceVendor)  # PRODUCT_HTML has no price
+    row = sheet(out / "kogan-remaining.xlsx")[0]
+    assert row["status"] == "product_read" and not row["vendor_price"] and "price not readable" in row["error"]
+
+
+def test_agent_read_product_job_command(tmp_path):
+    from agent import build_command
+    cmd = build_command({"region": "au", "marketplace": "kogan", "account": "a", "place": False, "kind": "read_product"},
+                        "python", tmp_path)
+    assert "--read-products" in cmd and "--place" not in cmd
+
+
+def test_older_result_file_without_price_column_still_loads(tmp_path):
+    import openpyxl
+    from core import results as R
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.append(R.COLUMNS[:15])
+    ws.append(["K1", "K-1", 1, "amazon_au", "u", 7, "purchased", "111-1", "", "", "", "", "", "", ""])
+    wb.save(tmp_path / "kogan-done.xlsx")
+    assert R.ResultStore(tmp_path, "kogan").already_purchased("K1", "K-1")

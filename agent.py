@@ -22,7 +22,7 @@ SCRIPTS = {"us": "run_us.py", "au": "run_au.py"}
 STDOUT_LIMIT = 20000
 # Job kinds this agent handles. "fetch_orders" downloads the marketplace orders file from the seller portal;
 # "purchase" buys one order (its mapping carries Max Price, which this bot enforces).
-KINDS = "run,fetch_orders,purchase,lookup_order"
+KINDS = "run,fetch_orders,purchase,lookup_order,read_product"
 LOG_DAYS = 14  # logs/agent-<date>.log: everything this window showed, kept two weeks
 EXIT_MEANING = {
     0: "finished",
@@ -103,6 +103,8 @@ def build_command(job, python, workdir):
            "--account", job["account"]]
     if job.get("kind") == "lookup_order":
         cmd.append("--lookup-orders")  # Recheck order ID: buys nothing
+    elif job.get("kind") == "read_product":
+        cmd.append("--read-products")  # the web app's scraper failed: read the page here, buys nothing
     elif job["place"]:
         cmd.append("--place")
     return cmd + ["--accounts-file", str(workdir / "accounts.json"), "--output-dir", str(workdir / "output")]
@@ -374,7 +376,7 @@ class Agent:
         kind = job.get("kind") or "run"
         if kind == "fetch_orders":
             return f"fetch {job['job_id']}: {job['marketplace']} orders file for {job.get('store_name', '')}"
-        what = {"lookup_order": "RECHECK ORDER ID"}.get(kind) or ("PLACE ORDER" if job.get("place") else "dry run")
+        what = {"lookup_order": "RECHECK ORDER ID", "read_product": "READ PRODUCT PAGES"}.get(kind) or ("PLACE ORDER" if job.get("place") else "dry run")
         return f"{kind} {job['job_id']}: {job['marketplace']} / {job['account']} ({what})"
 
     def run_one(self, job):

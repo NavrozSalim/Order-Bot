@@ -23,6 +23,8 @@ FAILED = "failed"
 # --lookup-orders (Recheck order ID): the order number found in the vendor's order list, or not.
 ORDER_FOUND = "order_found"
 ORDER_NOT_FOUND = "order_not_found"
+# --read-products (the web app's scraper could not read the page): price and stock seen on the product page.
+PRODUCT_READ = "product_read"
 
 DONE_STATUSES = (PURCHASED, READY, ORDER_FOUND)
 
@@ -46,10 +48,12 @@ class LineResult:
     delivery_fee: object = ""
     delivery_text: str = ""
     checkout_total: object = ""
+    # --read-products: the unit price shown on the product page (stock_seen holds the stock).
+    vendor_price: object = ""
 
 
 COLUMNS = [f.name for f in fields(LineResult)]
-# Files written before the delivery columns were added have only these; they still load.
+# Files written before the delivery / price columns were added have only the first 10 or 15; they still load.
 BASE_COLUMNS = COLUMNS[:10]
 
 
@@ -110,7 +114,7 @@ class ResultStore:
         finally:
             wb.close()
         header = [str(c or "") for c in (rows[0] if rows else ())]
-        if header != COLUMNS and header != BASE_COLUMNS:
+        if len(header) < len(BASE_COLUMNS) or header != COLUMNS[:len(header)]:
             raise ValueError(f"{self.done_path} does not have the expected columns; move it aside")
         for row in rows[1:]:
             d = dict(zip(header, row))

@@ -28,6 +28,9 @@ def parse_args(region_key, argv=None):
     ap.add_argument("--place", action="store_true", help="really place the order (default: stop before the final click)")
     ap.add_argument("--lookup-orders", action="store_true",
                     help="buy nothing: find each line's order number in the vendor's order list (Recheck order ID)")
+    ap.add_argument("--read-products", action="store_true",
+                    help="buy nothing: open each product page and report its price and stock (the web app's "
+                         "scraper could not read it)")
     ap.add_argument("--accounts-file", default=str(ROOT / "accounts.json"))
     ap.add_argument("--output-dir", default=str(ROOT / "output"))
     return ap.parse_args(argv)
@@ -149,10 +152,11 @@ def _profit_problem(entry, delivery):
     return ""
 
 
-def process_lines(lines, mapping, account, vendor, store, place, lazy, lookup=False):
+def process_lines(lines, mapping, account, vendor, store, place, lazy, lookup=False, read=False):
     """Each line on its own; with a vendor that buys a whole order in one cart (``multi_item_cart``), the lines
     of one marketplace order (same order id) are checked out together: one cart, one Place your order."""
-    groups = _groups(lines) if (getattr(vendor, "multi_item_cart", False) and not lookup) else [[l] for l in lines]
+    groups = (_groups(lines) if (getattr(vendor, "multi_item_cart", False) and not lookup and not read)
+              else [[l] for l in lines])
     n = 0
     for group in groups:
         if len(group) > 1:
@@ -173,6 +177,7 @@ def process_lines(lines, mapping, account, vendor, store, place, lazy, lookup=Fa
                  getattr(line, "buy_qty", ""))
         began = time.monotonic()
         res = (_lookup_with_restarts(line, mapping, vendor, lazy) if lookup
+               else _read_with_restarts(line, mapping, vendor, lazy) if read
                else _process(line, mapping, account, vendor, store, place, lazy))
         store.record(res)
         store.flush(lines)
@@ -218,6 +223,63 @@ def _lookup(line, mapping, vendor, lazy):
             page.close()
         except Exception:
             pass
+
+
+def _read_product(line, mapping, vendor, lazy):
+    """Open the product in the purchase account's Chrome and report the price and stock it shows.
+
+    Same page steps as a purchase up to "read price" (customer's postcode, variant, stock, price); nothing
+    is added to the cart. The web app decides the order from this when its own scraper was refused."""
+    entry = mapping.get(sku_key(line.sku))
+    if entry is None:
+        return _result(line, R.UNMAPPED)
+    at = _Steps()
+    at("start Chrome")
+    session = lazy.get()
+    page = session.new_page()
+    try:
+        at("open product", entry.url)
+        vendor.open_product(page, entry.url)
+        at("set delivery postcode", getattr(line, "postcode", ""))
+        vendor.set_delivery_postcode(page, line)
+        at("select variant", entry.vendor_sku or "-")
+        vendor.select_variant(page, entry.vendor_sku)
+        at("read stock")
+        stock = vendor.read_stock(page)
+        at("read price")
+        price = vendor.read_price(page)
+        log.info("      stock: %s, price: %s", stock, price)
+        res = _result(line, R.PRODUCT_READ, entry, "" if stock is None else stock)
+        res.vendor_price = "" if price is None else float(price)
+        if price is None:
+            res.error = "price not readable on the product page"
+        elif stock is None:
+            res.error = "page shows no stock number"
+        return res
+    except Exception as e:
+        _failed(at, e)
+        return _result(line, R.FAILED, entry, error=f"{type(e).__name__}: {e}"[:300])
+    finally:
+        _save_cookies(session)
+        try:
+            page.close()
+        except Exception:
+            pass
+
+
+def _read_with_restarts(line, mapping, vendor, lazy):
+    """A product read with the same Chrome restarts as a purchase when the shop's blocked page will not go away."""
+    res = None
+    for n in range(BROWSER_RESTARTS + 1):
+        vendor.block_restarts_left = BROWSER_RESTARTS - n
+        res = _read_product(line, mapping, vendor, lazy)
+        if not (res.status == R.FAILED and (res.error or "").startswith("PageBlockedError")) or n == BROWSER_RESTARTS:
+            break
+        log.info("      the shop blocked the page: closing Chrome and opening it again (%d of %d)", n + 1, BROWSER_RESTARTS)
+        lazy.restart()
+        time.sleep(RESTART_PAUSE_SECONDS * (n + 1))
+    vendor.block_restarts_left = 0
+    return res
 
 
 def _precheck(line, mapping, account, vendor, store):
@@ -558,13 +620,15 @@ def main(region_key, argv=None, *, session_factory=None, vendor_factory=None):
         from vendors import make_vendor as vendor_factory
     _setup_logging(store.log_path)
     log.info("%s run: %d lines, account %s (%s), %s", marketplace, len(lines), account.name, account.vendor,
-             "LOOKUP ORDER NUMBERS" if args.lookup_orders else "PLACE" if args.place else "dry-run")
+             "LOOKUP ORDER NUMBERS" if args.lookup_orders else "READ PRODUCT PAGES" if args.read_products
+             else "PLACE" if args.place else "dry-run")
     lazy = _LazySession(session_factory or BrowserSession, account)
     store.flush(lines)
     code = 0
     try:
-        process_lines(lines, mapping, account, vendor_factory(account), store, args.place and not args.lookup_orders,
-                      lazy, lookup=args.lookup_orders)
+        process_lines(lines, mapping, account, vendor_factory(account), store,
+                      args.place and not args.lookup_orders and not args.read_products,
+                      lazy, lookup=args.lookup_orders, read=args.read_products)
         store.flush(lines)  # once more at the end, in case the last save found the file busy
     except BrowserStartError as e:
         log.info("STOPPED: Chrome did not start: %s", e)
