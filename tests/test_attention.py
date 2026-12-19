@@ -74,6 +74,14 @@ def test_captcha_not_solved_in_time_fails_as_before(said):
     assert said[-1] == ""
 
 
+def test_amazon_continue_shopping_page_waits_for_the_person(said):
+    page = Page("Click the button below to continue shopping\nContinue shopping", solve_after=2,
+                url="https://www.amazon.com/dp/B000TEST")
+    vendor().guard(page)  # the person clicked it; the bot never does
+    assert "Continue shopping" in said[0] and page.waits >= 2
+    assert said[-1] == ""
+
+
 class SignInPage(Page):
     """Amazon's sign-in address until the person has signed in."""
 

@@ -1,6 +1,7 @@
 """Shared vendor behaviour: selector helpers, challenge detection, stock reading, cart clearing.
 
-The bot never solves captchas or 2FA. When one shows up the line fails and the run goes on.
+The bot never solves captchas or 2FA. When one shows up it waits for the person at the laptop (core.attention);
+if nobody clears it in time the line fails and the run goes on.
 Selectors in the vendor modules are best-effort starting points and need a supervised dry-run per vendor.
 """
 import logging
@@ -38,6 +39,9 @@ CHALLENGES = [
                  "are you a robot", "unusual traffic", "press & hold", "robot check"]),
     ("2fa", ["two-step verification", "2-step verification", "one-time password", "enter the code we sent",
              "enter the verification code", "approve the notification"]),
+    # Amazon's "are you a person" page with only a Continue shopping button. The bot never clicks it: the person
+    # at the laptop does, like a captcha.
+    ("check", ["click the button below to continue shopping"]),
 ]
 LOGIN_URL_PARTS = ["/ap/signin", "signin.ebay", "/signin", "/sign-in", "/login", "/account/login"]
 
@@ -518,6 +522,7 @@ class Vendor:
                 self._after_sign_in(page)
                 return
         what = {"captcha": "Captcha", "2fa": "2-step verification code", "sign-in": "Sign-in needed",
+                "check": "Check page (click 'Continue shopping' in the window)",
                 "blocked": "The shop blocked the page (its error page, not a sign-in problem)"}.get(kind, kind)
         vendor = self.name.replace("_", " ").upper()
         if wait_for_human(page, f"{what} on {vendor} ({self.account.chrome_profile} profile)",
