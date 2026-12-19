@@ -265,16 +265,38 @@ class EbayAU(Ebay):
             return
         got = int(m.group(1))
         log.info("      order summary: %d item(s), order quantity %d", got, want)
-        if got == want:
+        if got == want or self.quantity_shown(page, want):
             return
         if self.set_checkout_quantity(page, want):
             settle(page, 2500)
             m = ITEM_COUNT_RE.search(body_text(page))
             got = int(m.group(1)) if m else got
             log.info("      order summary after setting the quantity: %d item(s)", got)
-            if got == want:
+            if got == want or self.quantity_shown(page, want):
                 return
-        raise VendorError(f"eBay checkout has {got} item(s) but this order is for {want}; not bought")
+        text = body_text(page)
+        said = "; ".join(x.group(0) for x in [ITEM_LINE_RE.search(text), QTY_TEXT_RE.search(text)] if x)
+        raise VendorError(f"eBay checkout has {got} item(s) but this order is for {want}; not bought"
+                          + (f"; checkout shows: {said}" if said else "")
+                          + (f"; item price {self.unit_price}" if getattr(self, "unit_price", None) else ""))
+
+    def quantity_shown(self, page, want):
+        """True when checkout shows the order's quantity another way than "Item (N)" (which counts listings on
+        eBay US): the item's own "Qty 2" / "Quantity: 2", or the amount next to "Item (1)" being ``want`` times
+        the item price read on the product page ("Item (1) US $32.00" for 2 at $16.00)."""
+        text = body_text(page)
+        q = QTY_TEXT_RE.search(text)
+        if q and int(q.group(1)) == want:
+            log.info("      checkout shows %r: quantity %d", q.group(0), want)
+            return True
+        unit = getattr(self, "unit_price", None)
+        a = ITEM_LINE_RE.search(text)
+        if unit and a:
+            amount = parse_price(a.group(2))
+            if amount and abs(float(amount) - float(unit) * want) < 0.01:
+                log.info("      checkout shows %r = %d x %s: quantity %d", a.group(0), want, unit, want)
+                return True
+        return False
 
     @staticmethod
     def set_checkout_quantity(page, want):
@@ -557,6 +579,10 @@ PAYPAL_CHECK_RE = re.compile(
     r"i.m not a robot|enter the code|we sent (you )?a (security )?code|one.time code|log in to your paypal|"
     r"email or mobile number|email address or mobile number|solve (this|the) puzzle)", re.I)  # captchas: by their frame
 ITEM_COUNT_RE = re.compile(r"\bItems?\s*\((\d+)\)", re.I)
+# "Item (1)  US $32.00": the summary's item line with its amount.
+ITEM_LINE_RE = re.compile(r"\bItems?\s*\((\d+)\)\s*(?:AU|US)?\s*\$\s*([0-9][0-9,]*\.[0-9]{2})", re.I)
+# The item's own quantity in checkout: "Qty 2", "Qty: 2", "Quantity 2", "Quantity: 2".
+QTY_TEXT_RE = re.compile(r"\b(?:Qty|Quantity)\s*:?\s*(\d+)\b", re.I)
 ORDER_TOTAL_RE = re.compile(r"Order total\s*(?:AU|US)?\s*\$\s*([0-9][0-9,]*\.[0-9]{2})", re.I)
 SUCCESS_RE = re.compile(r"(order (?:is )?confirmed|thanks for your (?:order|purchase)|you.ve paid|order number)", re.I)
 

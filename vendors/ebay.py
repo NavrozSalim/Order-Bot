@@ -33,7 +33,12 @@ class Ebay(Vendor):
 
     def set_quantity(self, page, qty):
         """Type the quantity, then leave the box (Tab) the way a person does: eBay only takes the new quantity when
-        the box loses focus, and Buy It Now right after a plain fill bought 1. Checkout checks it again."""
+        the box loses focus, and Buy It Now right after a plain fill bought 1. Checkout checks it again (with the
+        item price noted here: eBay's "Item (1) $32.00" is one listing of 2 at $16.00)."""
+        try:
+            self.unit_price = self.read_price(page)
+        except Exception:
+            self.unit_price = None
         super().set_quantity(page, qty)
         loc = first_visible(page, self.qty_selectors, 1000)
         if loc is None:

@@ -598,3 +598,25 @@ def test_ebay_us_checkout_with_one_item_is_set_to_the_order_quantity(page, monke
         buy_qty = 2
     v.check_item_count(page, Two())          # 1 shown: set to 2, then the summary says 2
     assert "Item (2)" in page.inner_text("aside")
+
+
+def _summary(page, html):
+    page.set_content("<html><body><h1>Checkout</h1>" + html + "</body></html>", wait_until="domcontentloaded")
+
+
+def test_ebay_us_item_1_with_twice_the_price_is_one_listing_of_two(page):
+    import vendors.ebay_us as us
+    from decimal import Decimal
+
+    class Two(UsLine):
+        buy_qty = 2
+    v = us.EbayUS(Account("e", "ebay", "us", "eBay US"))
+    v.unit_price = Decimal("16.00")
+    _summary(page, "<aside><h2>Order summary</h2><p>Item (1) US $32.00</p><p>Order total US $32.00</p></aside>")
+    v.check_item_count(page, Two())                    # accepted: 2 x $16.00
+    _summary(page, "<section><p>Wall Mount Bracket</p><p>Qty 2</p></section><aside><p>Item (1) US $30.00</p></aside>")
+    v.check_item_count(page, Two())                    # accepted: the item says Qty 2
+    _summary(page, "<aside><h2>Order summary</h2><p>Item (1) US $16.00</p></aside>")
+    with pytest.raises(base.VendorError, match=r"checkout shows: Item \(1\) US \$16\.00") as e:
+        v.check_item_count(page, Two())                # really one: not bought
+    assert "item price 16.00" in str(e.value)
