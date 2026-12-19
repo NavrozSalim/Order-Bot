@@ -100,3 +100,59 @@ def test_window_closed_while_blocked_asks_for_a_new_chrome():
 
     with pytest.raises(PageBlockedError, match="window closed"):
         EbayAU(Acct()).reload_if_blocked(Closed(blocked_loads=99), "https://www.ebay.com.au/itm/1")
+
+
+def test_ebay_us_handles_the_blocked_page_like_ebay_au():
+    from vendors.ebay import Ebay
+    assert (Ebay.RELOADS, Ebay.RELOAD_PAUSE_MS) == (10, 500)
+    page = Page(blocked_loads=4)
+    page.url = "https://www.ebay.com/itm/370591359366"
+    Ebay(Acct()).reload_if_blocked(page)
+    assert page.reloads == 4 and page.waited.count(500) == 4
+
+
+class AbortingPage(Page):
+    """Reloads and goto refuse to load (net::ERR_ABORTED) for the first `aborts` tries, then load normally."""
+
+    def __init__(self, blocked_loads, aborts):
+        super().__init__(blocked_loads)
+        self.aborts = aborts
+
+    def reload(self, **k):
+        self.reloads += 1
+        if self.aborts > 0:
+            raise RuntimeError("Page.reload: net::ERR_ABORTED at https://www.ebay.com.au/itm/1")
+        self.n += 1
+
+    def goto(self, url, **k):
+        if self.aborts > 0:
+            self.aborts -= 1
+            raise RuntimeError(f"Page.goto: net::ERR_ABORTED at {url}")
+        self.n += 1
+
+
+def test_a_reload_that_does_not_load_counts_as_blocked_and_the_reloads_go_on():
+    page = AbortingPage(blocked_loads=2, aborts=2)
+    EbayAU(Acct()).reload_if_blocked(page, page.url)
+    assert page.reloads == 4 and not EbayAU(Acct()).page_blocked(page)   # 2 refused, then 2 real reloads
+
+
+def test_loads_refused_until_the_end_restart_chrome_instead_of_failing_the_line():
+    from vendors.base import PageBlockedError
+    page, v = AbortingPage(blocked_loads=99, aborts=99), EbayAU(Acct())
+    v.block_restarts_left = 1
+    with pytest.raises(PageBlockedError):
+        v.reload_if_blocked(page, page.url)
+    assert page.reloads == EbayAU.RELOADS
+
+
+def test_other_load_errors_still_stop_the_line():
+    class Broken(Page):
+        def reload(self, **k):
+            raise RuntimeError("Page.reload: Timeout 30000ms exceeded")
+
+        def goto(self, url, **k):
+            raise RuntimeError("Page.goto: Timeout 30000ms exceeded")
+
+    with pytest.raises(VendorError, match="did not load"):
+        EbayAU(Acct()).reload_if_blocked(Broken(blocked_loads=99), "https://www.ebay.com.au/itm/1")

@@ -571,9 +571,11 @@ class Vendor:
         and opens it again; on the last try the person at the laptop gets the usual time (core.attention) to clear
         it in the window, else the line fails. Nothing is disguised and no check is solved by the bot.
         """
+        failed_load = False  # the last reload did not load (net::ERR_ABORTED ...): still blocked, not a new error
         for attempt in range(1, self.RELOADS + 1):
-            if not self.page_blocked(page):
+            if not failed_load and not self.page_blocked(page):
                 return
+            failed_load = False
             log.info("      %s blocked the page; reload %d of %d", self.name, attempt, self.RELOADS)
             if self.RELOAD_PAUSE_MS:
                 try:
@@ -592,10 +594,17 @@ class Vendor:
                 except Exception as e:
                     if "closed" in str(e).lower():  # the window went away while blocked
                         raise PageBlockedError(f"the browser window closed while {self.name} blocked the page") from None
-                    raise
+                    if "net::err_" not in str(e).lower():
+                        raise
+                    # The shop refused the load itself (ERR_ABORTED, ERR_CONNECTION_RESET ...): one more blocked
+                    # page, so the reloads and the Chrome restart go on as for the error page.
+                    log.info("      the page did not load (%s); counted as blocked",
+                             str(e).splitlines()[0][:80])
+                    failed_load = True
+                    continue
             if not self.RELOAD_PAUSE_MS:  # quick reloads: the page is looked at again right after the short pause
                 settle(page)
-        if not self.page_blocked(page):
+        if not failed_load and not self.page_blocked(page):
             return
         vendor = self.name.replace("_", " ").upper()
         if self.block_restarts_left > 0:

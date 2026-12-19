@@ -18,6 +18,8 @@ class Ebay(Vendor):
     blocked_page_phrases = ["pardon our interruption", "access denied", "service unavailable", "something went wrong",
                             "temporarily unavailable", "too many requests", "we're experiencing technical",
                             "error page", "http error 5", "this site can't be reached", "err_"]
+    RELOADS = 10            # eBay's "Something went wrong" page: reload up to 10 times, half a second apart,
+    RELOAD_PAUSE_MS = 500   # and stop as soon as the page shows; then Chrome is closed and opened again (as eBay AU)
     stock_selectors = ["#qtySubTxt", ".d-quantity__availability", "[data-testid='x-quantity'] .x-quantity__availability"]
     price_selectors = [".x-price-primary .ux-textspans", "[data-testid='x-price-primary']", "[itemprop='price']",
                        "#prcIsum"]
