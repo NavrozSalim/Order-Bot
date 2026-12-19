@@ -624,6 +624,17 @@ def test_amazon_before_you_go_page_clicks_continue_not_add_to_cart(page):
     assert "CRAIGMORE" in page.inner_text("#addr")
 
 
+def test_amazon_us_before_you_go_continue_to_checkout(page):
+    byg = AMZ_BYG.replace(a_btn("byg-continue", "Continue", "location.href='/checkout/p/address'"),
+                          a_btn("byg-continue", "Continue to checkout", "location.href='/checkout/p/address'"))
+    assert "Continue to checkout" in byg
+    serve(page, {"/gp/cart/view.html": AMZ_CART_TO_BYG, "/checkout/byg/": byg, "/checkout/p/address": AMZ_CHECKOUT,
+                 "/checkout/p/review": AMZ_REVIEW, "/added-offer": "<html><body>Added to cart</body></html>"})
+    v = AmazonAU(Account("a", "amazon_au", "au", "Default"))
+    v.fill_shipping(page, AmzLine())
+    assert "/checkout/p/review" in page.url
+
+
 def test_amazon_old_loose_continue_rule_is_gone():
     assert "span:has-text('Continue') input" not in amz.INTERSTITIAL_CONTINUE
     assert all("has-text('Continue')" not in s for s in amz.INTERSTITIAL_CONTINUE)

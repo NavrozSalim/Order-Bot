@@ -246,8 +246,8 @@ class Amazon(Vendor):
 
     def before_you_go(self, page):
         """Amazon's "Before you go" page (/checkout/byg/): a carousel of offers, each with "Add to cart", and a
-        Continue button. Clicks only the button whose own text is exactly "Continue" outside the carousel, never an
-        offer. Returns True when it was this page (and Continue was clicked)."""
+        Continue button ("Continue to checkout" on Amazon US). Clicks only the button whose own text is exactly one
+        of those, outside the carousel, never an offer. Returns True when it was this page (and Continue was clicked)."""
         if not BEFORE_YOU_GO_RE.search(page.url or ""):
             return False
         log.info("      Before you go page (offers): click Continue")
@@ -879,8 +879,8 @@ INTERSTITIAL_CONTINUE = ["input[value='Continue']",
 BEFORE_YOU_GO_RE = re.compile(r"/checkout/byg/", re.I)
 # "Subtotal (1 item)", "Subtotal (2 items)", "Items (2):".
 ITEM_COUNT_RE = re.compile(r"Subtotal\s*\((\d+)\s+items?\)|\bItems\s*\((\d+)\)", re.I)
-# Mark the real Continue of "Before you go": a button / link / input whose own label is exactly "Continue",
-# visible, and not inside the offers carousel or an offer's box.
+# Mark the real Continue of "Before you go": a button / link / input whose own label is exactly "Continue" or
+# "Continue to checkout" (Amazon US), visible, and not inside the offers carousel or an offer's box.
 _BYG_CONTINUE_JS = r"""() => {
   const vis = e => { const r = e.getBoundingClientRect(), s = getComputedStyle(e);
     return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none'; };
@@ -892,7 +892,7 @@ _BYG_CONTINUE_JS = r"""() => {
   };
   document.querySelectorAll('[data-orderbot-continue]').forEach(e => e.removeAttribute('data-orderbot-continue'));
   for (const e of document.querySelectorAll('input.a-button-input, input[type=submit], button, a, [role=button]')) {
-    if (offer(e) || !/^continue$/i.test(label(e).trim())) continue;
+    if (offer(e) || !/^continue( to checkout)?$/i.test(label(e).trim().replace(/\s+/g, ' '))) continue;
     const box = e.matches('input.a-button-input') ? (e.closest('span.a-button') || e) : e;
     if (!vis(box)) continue;
     e.setAttribute('data-orderbot-continue', '1');
