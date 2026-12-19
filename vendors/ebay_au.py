@@ -52,6 +52,8 @@ class EbayAU(Ebay):
                      "[data-testid='x-bin-action'] button", "a:text-is('Buy It Now')", "button:text-is('Buy It Now')",
                      "span:text-is('Buy It Now')"]
     order_re = re.compile(r"\b\d{2}-\d{5}-\d{5}\b")
+    SITE = "ebay.com.au"        # the success page is looked for on this site
+    COUNTRY_WORD = "australia"  # said once per address: twice in the Send to box = the list of addresses is open
 
     def set_delivery_postcode(self, page, line):
         """Ask the item's postage calculator about the customer's postcode; stop when it doesn't post there.
@@ -145,7 +147,7 @@ class EbayAU(Ebay):
         # eBay may leave "Select a delivery address" above the chosen address: that line is not the list.
         shown = re.sub(r"select a delivery address", " ", self.send_to_text(page).lower())
         words = re.findall(r"[a-z0-9]+", shown)
-        if "select" in words or words.count("edit") > 1 or words.count("australia") > 1:
+        if "select" in words or words.count("edit") > 1 or words.count(self.COUNTRY_WORD) > 1:
             return False  # the list of addresses is open (Select / Edit links, several addresses): not decided yet
         text = " " + " ".join(words) + " "
         keys = address_keys(line)
@@ -170,7 +172,7 @@ class EbayAU(Ebay):
         fill_field(page, SUBURB, line.city, "suburb")
         choose_state(page, STATE, line)
         fill_field(page, POSTCODE, line.postcode, "postcode")
-        fill_field(page, PHONE, _phone(line.phone), "phone")
+        fill_field(page, PHONE, _phone(self.phone_for_form(line)), "phone")  # eBay US: the ZIP code
         try:
             state = page.evaluate(_UNTICK_PRIMARY_JS)
         except Exception:
@@ -350,7 +352,7 @@ class EbayAU(Ebay):
         what = {"password": "a password", "code": "a one-time code", "sign-in": "to sign in (email or mobile)",
                 "captcha": "a captcha"}.get(kind, "a security check")
         log.info("      PayPal asks for %s: waiting for the person at the laptop", what)
-        if wait_for_human(pp, f"PayPal asks for {what} (eBay AU profile)", blocked):
+        if wait_for_human(pp, f"PayPal asks for {what} ({self.account.chrome_profile} profile)", blocked):
             settle(pp, 2000)
             return
         raise ChallengeError(f"PayPal asked for {what}; nobody did it on the laptop in time (nothing paid)")
@@ -390,7 +392,7 @@ class EbayAU(Ebay):
                     url = (p.url or "").lower()
                 except Exception:
                     continue
-                if "ebay.com.au" not in url:
+                if self.SITE not in url:
                     continue
                 text = body_text(p)
                 if SUCCESS_RE.search(text) and self.order_re.search(text):
@@ -492,7 +494,7 @@ def _wait_for_pay_button(pp, seconds):
     return None
 
 
-CHECKOUT_READY = ["text=Order total", "text=Send to", "text=Review order"]
+CHECKOUT_READY = ["text=Order total", "text=Send to", "text=Ship to", "text=Review order"]
 FIRST_NAME = ["input[name='firstName']", "#firstName", "input[id*='firstName' i]", "label:text-is('First name')"]
 LAST_NAME = ["input[name='lastName']", "#lastName", "input[id*='lastName' i]", "label:text-is('Last name')"]
 STREET_1 = ["input[name='addressLine1']", "#addressLine1", "input[id*='addressLine1' i]",
@@ -525,15 +527,15 @@ PAYPAL_CHECK_RE = re.compile(
     r"i.m not a robot|enter the code|we sent (you )?a (security )?code|one.time code|log in to your paypal|"
     r"email or mobile number|email address or mobile number|solve (this|the) puzzle)", re.I)  # captchas: by their frame
 ITEM_COUNT_RE = re.compile(r"\bItems?\s*\((\d+)\)", re.I)
-ORDER_TOTAL_RE = re.compile(r"Order total\s*(?:AU)?\s*\$\s*([0-9][0-9,]*\.[0-9]{2})", re.I)
+ORDER_TOTAL_RE = re.compile(r"Order total\s*(?:AU|US)?\s*\$\s*([0-9][0-9,]*\.[0-9]{2})", re.I)
 SUCCESS_RE = re.compile(r"(order (?:is )?confirmed|thanks for your (?:order|purchase)|you.ve paid|order number)", re.I)
 
 # The "Send to" box: its heading's section text.
 _SEND_TO_JS = r"""() => {
-  const h = [...document.querySelectorAll('h1,h2,h3,h4,div,span')].find(e => (e.innerText || '').trim() === 'Send to');
+  const h = [...document.querySelectorAll('h1,h2,h3,h4,div,span')].find(e => /^(send|ship) to$/i.test((e.innerText || '').trim()));
   if (!h) return '';
   // Climb to the box that holds the address; the "Select a delivery address" line does not count as one.
-  const rest = e => (e.innerText || '').replace(/send to|select a delivery address/gi, '').trim().length;
+  const rest = e => (e.innerText || '').replace(/(send|ship) to|select a delivery address/gi, '').trim().length;
   let box = h.parentElement;
   for (let k = 0; k < 4 && box && rest(box) < 25; k++) {
     if (box.parentElement && box.parentElement.querySelectorAll('h1,h2,h3').length > 1) break;  // next section
@@ -547,7 +549,7 @@ _MARK_IN_SEND_TO_JS = r"""([text, strict]) => {
     return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none'; };
   document.querySelectorAll('[data-orderbot-click]').forEach(e => e.removeAttribute('data-orderbot-click'));
   const own = b => vis(b) && (b.innerText || '').trim() === text;
-  const h = [...document.querySelectorAll('h1,h2,h3,h4,div,span')].find(e => (e.innerText || '').trim() === 'Send to');
+  const h = [...document.querySelectorAll('h1,h2,h3,h4,div,span')].find(e => /^(send|ship) to$/i.test((e.innerText || '').trim()));
   let scope = document;
   if (h) { let box = h.parentElement;
     for (let k = 0; k < 5 && box; k++) {
@@ -613,7 +615,7 @@ _ADDRESS_LIST_TEXT_JS = r"""() => {
   const clean = t => (t || '').replace(/\s+/g, ' ').trim();
   const d = [...document.querySelectorAll('[role=dialog], [aria-modal=true]')].find(e => vis(e) && clean(e.innerText));
   if (d) return 'pop-up: ' + clean(d.innerText);
-  const h = [...document.querySelectorAll('h1,h2,h3,h4,div,span')].find(e => (e.innerText || '').trim() === 'Send to');
+  const h = [...document.querySelectorAll('h1,h2,h3,h4,div,span')].find(e => /^(send|ship) to$/i.test((e.innerText || '').trim()));
   if (!h) return '';
   let box = h.parentElement;
   for (let k = 0; k < 5 && box && !/\b(edit|select)\b.*\d{4}|\d{4}.*\b(edit|select)\b/is.test(box.innerText || ''); k++)

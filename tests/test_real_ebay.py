@@ -489,3 +489,58 @@ def test_captcha_frames_are_seen_but_not_the_invisible_recaptcha_badge(page):
     page.set_content("<html><body><h1>Pardon Our Interruption</h1><iframe title='Widget containing checkbox for hCaptcha "
                      "security challenge' src='about:blank' width='300' height='80'></iframe></body></html>")
     assert Ebay.challenge(page) == "captcha"
+
+
+# eBay US checkout: the eBay AU page with the US words ("Ship to", United States, US $) and a saved card under Pay with.
+def us_checkout():
+    page = (checkout().replace("Send to", "Ship to").replace("<p>Australia</p>", "<p>United States</p>")
+            .replace("AU $", "US $")
+            .replace('<option value="NSW">', '<option value="TX">Texas</option><option value="NSW">')
+            .replace('<div role="radio" aria-checked="false" class="pm">Add new card</div>',
+                     '<div role="radio" aria-checked="false" class="pm" id="CC_1" onclick="pickCard(this)">'
+                     'x-6321 card ending in 6321</div>'))
+    script = """function pickCard(el){ document.querySelectorAll('.pm').forEach(p => p.setAttribute('aria-checked', 'false'));
+  el.setAttribute('aria-checked', 'true'); const b = document.getElementById('confirm'); b.disabled = false;
+  b.onclick = () => { location.href = 'https://pay.ebay.com/rxo/success?paid=card6321'; }; }
+closedView();
+</script></body></html>"""
+    assert page.endswith("closedView();\n</script></body></html>")
+    return page[: -len("closedView();\n</script></body></html>")] + script
+
+
+class UsLine:
+    order_id, sku, ship_name, phone = "27044006", "EWMB-522", "Dana Hill", "2035550100"
+    address1, address2, city, postcode, state_code, state_raw, country = (
+        "3216 Oak Street", "", "Keller", "76248-1234", "TX", "TX", "US")
+    buy_qty, title = 1, "Wall Mount Bracket"
+
+
+def test_ebay_us_checkout_ship_to_zip_in_phone_box_and_saved_card(page, monkeypatch):
+    import vendors.ebay_us as us
+    monkeypatch.setattr(us, "settle", fast_settle)
+    monkeypatch.setattr(us, "payment_setting", lambda: "6321")
+    pages = {"www.ebay.com/itm/": EBAY_US_ITEM, "pay.ebay.com/rxo/success": SUCCESS, "pay.ebay.com/rxo": us_checkout()}
+    keys = sorted(pages, key=len, reverse=True)
+    page.context.route("**/*", lambda route: route.fulfill(
+        status=200, content_type="text/html",
+        body=next((pages[k] for k in keys if k in route.request.url), "<html><body>not found</body></html>")))
+    page.goto("https://www.ebay.com/itm/370591359366")
+    v = us.EbayUS(Account("e", "ebay", "us", "eBay US"))
+    v.add_to_cart(page)
+    v.fill_shipping(page, UsLine())
+    saved = page.evaluate("window.saved")
+    assert saved["phone"] == "76248" and saved["state"] == "TX" and saved["postcode"] == "76248-1234"
+    assert saved["primary"] is False
+    assert "Dana Hill" in v.send_to_text(page)
+    v.choose_delivery(page, UsLine(), today=TODAY)
+    assert str(v.read_checkout_total(page)) == "82.91"
+    v.submit_order(page)
+    assert "paid with card6321" in v._done_page.inner_text("body")
+    assert v.read_order_number(page) == "12-34567-89012"
+
+
+def test_ebay_us_without_a_payment_setting_pays_nothing(page, monkeypatch):
+    import vendors.ebay_us as us
+    monkeypatch.setattr(us, "payment_setting", lambda: "")
+    with pytest.raises(base.VendorError, match="ebay_us_payment"):
+        us.EbayUS(Account("e", "ebay", "us", "eBay US")).submit_order(page)
