@@ -4,7 +4,7 @@ import re
 
 from core.address import split_name
 from .base import (Vendor, VendorError, body_text, choose_state, click_loc, click_optional, click_required, fill_field,
-                   find_required, first_visible, settle)
+                   find_required, first_visible, page_buttons, settle)
 
 log = logging.getLogger("orderbot")
 
@@ -117,12 +117,20 @@ class Ebay(Vendor):
         settle(page, 4000)
         return True
 
+    FIRST_NAME = ["input[name='firstName']", "#firstName"]
+
     def fill_shipping(self, page, line):
-        self.guard(page)
+        self.guard(page)  # a captcha right after Buy It Now: the person solves it, then the bot goes on
         click_optional(page, ["button:has-text('Add a new address')", "a:has-text('Add a new address')",
                               "button:has-text('Change'):near(:text('Ship to'))"], 4000)
+        self.guard(page)
+        if find_required(page, self.FIRST_NAME) is None:
+            self.guard(page)  # the captcha may have come up while the form was looked for
+            if find_required(page, self.FIRST_NAME, tries=1) is None:
+                raise VendorError("eBay checkout: the new address form (first name) did not open; nothing bought; "
+                                  + page_buttons(page))
         first, last = split_name(line.ship_name)
-        fill_field(page, ["input[name='firstName']", "#firstName"], first, "first name")
+        fill_field(page, self.FIRST_NAME, first, "first name")
         fill_field(page, ["input[name='lastName']", "#lastName"], last, "last name", required=bool(last))
         fill_field(page, ["input[name='addressLine1']", "#addressLine1"], line.address1, "street")
         fill_field(page, ["input[name='addressLine2']", "#addressLine2"], line.address2, "street 2", required=False)

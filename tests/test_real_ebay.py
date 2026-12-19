@@ -478,3 +478,14 @@ def test_ebay_us_item_without_buy_it_now_says_what_the_buy_box_shows(page, monke
 def test_ebay_phone_without_country_code():
     assert eb._phone("+61451132734") == "0451132734"
     assert eb._phone("0409 415 245") == "0409415245"
+
+
+def test_captcha_frames_are_seen_but_not_the_invisible_recaptcha_badge(page):
+    from vendors.ebay import Ebay
+    page.set_content("<html><body><h1>Checkout</h1><iframe title='reCAPTCHA' "
+                     "src='https://www.google.com/recaptcha/api2/anchor?size=invisible' width='256' height='60'></iframe>"
+                     "</body></html>")
+    assert Ebay.challenge(page) is None
+    page.set_content("<html><body><h1>Pardon Our Interruption</h1><iframe title='Widget containing checkbox for hCaptcha "
+                     "security challenge' src='about:blank' width='300' height='80'></iframe></body></html>")
+    assert Ebay.challenge(page) == "captcha"

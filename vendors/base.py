@@ -36,7 +36,8 @@ class RefusedLine(VendorError):
 
 CHALLENGES = [
     ("captcha", ["captcha", "enter the characters you see", "verify you are human", "verify you're human",
-                 "are you a robot", "unusual traffic", "press & hold", "robot check"]),
+                 "are you a robot", "unusual traffic", "press & hold", "robot check", "please verify yourself",
+                 "verify yourself to continue", "checking your browser"]),
     ("2fa", ["two-step verification", "2-step verification", "one-time password", "enter the code we sent",
              "enter the verification code", "approve the notification"]),
     # Amazon's "are you a person" page with only a Continue shopping button. The bot never clicks it: the person
@@ -44,6 +45,15 @@ CHALLENGES = [
     ("check", ["click the button below to continue shopping"]),
 ]
 LOGIN_URL_PARTS = ["/ap/signin", "signin.ebay", "/signin", "/sign-in", "/login", "/account/login"]
+# A captcha drawn in a frame (hCaptcha, reCAPTCHA, Arkose ...) and big enough to see: the invisible reCAPTCHA badge
+# and tiny tracking frames do not count.
+_CAPTCHA_FRAME_JS = r"""() => {
+  const vis = e => { const r = e.getBoundingClientRect(), s = getComputedStyle(e);
+    return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none'; };
+  const big = f => { const r = f.getBoundingClientRect(); return vis(f) && r.width >= 150 && r.height >= 60; };
+  return [...document.querySelectorAll('iframe')].some(f => big(f) && !/size=invisible/i.test(f.src || '')
+    && /captcha|challenge|arkose|funcaptcha/i.test((f.src || '') + ' ' + (f.title || '') + ' ' + (f.name || '')));
+}"""
 
 
 # Human pace: pages finish loading, then a short random pause; typing is key by key.
@@ -470,10 +480,9 @@ class Vendor:
         "Sign in" link in its header, which is not the account being signed out (signing in again does not help).
         """
         url = (page.url or "").lower()
-        text = body_text(page).lower()
-        for kind, pats in CHALLENGES:
-            if any(p in text for p in pats):
-                return kind
+        kind = self.challenge(page)
+        if kind:
+            return kind
         if self.page_blocked(page):
             return "blocked"
         if not self.allow_guest:
@@ -483,6 +492,21 @@ class Vendor:
                 pw = 0
             if pw or any(u in url for u in LOGIN_URL_PARTS) or self.signed_out(page):
                 return "sign-in"
+        return None
+
+    @staticmethod
+    def challenge(page):
+        """'captcha' / '2fa' / 'check' when the page asks a person to prove something, else None: by the page's
+        words, or (eBay, PayPal) by a captcha frame big enough to see, whose page text has no captcha words."""
+        text = body_text(page).lower()
+        for kind, pats in CHALLENGES:
+            if any(p in text for p in pats):
+                return kind
+        try:
+            if page.evaluate(_CAPTCHA_FRAME_JS):
+                return "captcha"
+        except Exception:
+            pass
         return None
 
     def phone_for_form(self, line):
@@ -573,6 +597,11 @@ class Vendor:
         """
         failed_load = False  # the last reload did not load (net::ERR_ABORTED ...): still blocked, not a new error
         for attempt in range(1, self.RELOADS + 1):
+            if not failed_load and self.challenge(page):
+                # A captcha (eBay's "Pardon our interruption" with a puzzle): reloading throws it away and brings a
+                # new one, so the person at the laptop solves it instead (guard waits, then the bot carries on).
+                self.guard(page)
+                return
             if not failed_load and not self.page_blocked(page):
                 return
             failed_load = False
@@ -618,8 +647,8 @@ class Vendor:
     def open_product(self, page, url):
         goto(page, url)
         settle(page)
-        self.reload_if_blocked(page, url)
         self.human_waited = False
+        self.reload_if_blocked(page, url)  # a captcha met here is left to the person too (human_waited)
         self.guard(page)
         if self.human_waited:  # signed in (or solved a check) in the window: open the product again
             goto(page, url)

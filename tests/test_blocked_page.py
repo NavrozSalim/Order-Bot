@@ -156,3 +156,41 @@ def test_other_load_errors_still_stop_the_line():
 
     with pytest.raises(VendorError, match="did not load"):
         EbayAU(Acct()).reload_if_blocked(Broken(blocked_loads=99), "https://www.ebay.com.au/itm/1")
+
+
+class CaptchaPage(Page):
+    """eBay's "Pardon our interruption" page with a captcha frame, until the person solves it after `solve_after`
+    waits; the frame has no captcha words in the page text."""
+
+    def __init__(self, solve_after):
+        super().__init__(blocked_loads=99)
+        self.solve_after = solve_after
+
+    def _blocked(self):
+        return len(self.waited) < self.solve_after
+
+    def evaluate(self, js, *a):
+        return self._blocked() if "iframe" in js else 0
+
+    def locator(self, sel):
+        class L:
+            def count(self_inner):
+                return 0
+        return L()
+
+    def bring_to_front(self):
+        pass
+
+
+def test_captcha_on_the_blocked_page_is_left_to_the_person_not_reloaded(monkeypatch):
+    monkeypatch.setattr(attention, "wait_minutes", lambda: 2)
+    page, v = CaptchaPage(solve_after=3), EbayAU(Acct())
+    v.reload_if_blocked(page, page.url)
+    assert page.reloads == 0                     # never reloaded away
+    assert not v.page_blocked(page) and v.human_waited   # solved by the person; open_product opens the item again
+
+
+def test_captcha_frame_counts_as_a_captcha():
+    from vendors.ebay import Ebay
+    assert Ebay.challenge(CaptchaPage(solve_after=1)) == "captcha"
+    assert Ebay.challenge(Page(blocked_loads=0)) is None
