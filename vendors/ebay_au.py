@@ -256,17 +256,46 @@ class EbayAU(Ebay):
         except Exception:
             return ""
 
-    @staticmethod
-    def check_item_count(page, line):
-        """The order summary's "Item (N)" must be the order's quantity."""
+    def check_item_count(self, page, line):
+        """The order summary's "Item (N)" must be the order's quantity. When it is not, the Quantity dropdown of
+        the checkout's item is set to the order's quantity and the summary read again; still wrong: not bought."""
         want = int(getattr(line, "buy_qty", 0) or 0)
         m = ITEM_COUNT_RE.search(body_text(page))
         if want <= 0 or not m:
             return
         got = int(m.group(1))
         log.info("      order summary: %d item(s), order quantity %d", got, want)
-        if got != want:
-            raise VendorError(f"eBay checkout has {got} item(s) but this order is for {want}; not bought")
+        if got == want:
+            return
+        if self.set_checkout_quantity(page, want):
+            settle(page, 2500)
+            m = ITEM_COUNT_RE.search(body_text(page))
+            got = int(m.group(1)) if m else got
+            log.info("      order summary after setting the quantity: %d item(s)", got)
+            if got == want:
+                return
+        raise VendorError(f"eBay checkout has {got} item(s) but this order is for {want}; not bought")
+
+    @staticmethod
+    def set_checkout_quantity(page, want):
+        """The Quantity dropdown of the item in checkout ("Review order"): choose ``want``. True when it was set."""
+        try:
+            sel = page.evaluate(_MARK_QTY_SELECT_JS, str(want))
+        except Exception:
+            sel = False
+        if not sel:
+            log.info("      checkout has no quantity dropdown with %d in it", want)
+            return False
+        loc = page.locator("[data-orderbot-qty]").first
+        try:
+            loc.select_option(str(want), timeout=4000)
+        except Exception:
+            try:
+                loc.select_option(label=str(want), timeout=2000)
+            except Exception:
+                return False
+        log.info("      checkout quantity set to %d", want)
+        return True
 
     def read_checkout_total(self, page):
         m = ORDER_TOTAL_RE.search(body_text(page))
@@ -561,6 +590,22 @@ _MARK_IN_SEND_TO_JS = r"""([text, strict]) => {
   const hit = [...scope.querySelectorAll('a, button, [role=button]')].find(own);
   if (!hit) return false;
   hit.setAttribute('data-orderbot-click', '1');
+  return true;
+}"""
+# The checkout item's Quantity dropdown (a <select> named / labelled quantity, or the only select with ``want`` as
+# an option in the Review order section): marked with data-orderbot-qty. True when found.
+_MARK_QTY_SELECT_JS = r"""(want) => {
+  const vis = e => { const r = e.getBoundingClientRect(), s = getComputedStyle(e);
+    return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none'; };
+  document.querySelectorAll('[data-orderbot-qty]').forEach(e => e.removeAttribute('data-orderbot-qty'));
+  const has = s => [...s.options].some(o => (o.value || o.text).trim() === want || o.text.trim() === want);
+  const named = s => /qty|quantity/i.test((s.id || '') + ' ' + (s.name || '') + ' ' + (s.getAttribute('aria-label') || '')
+    + ' ' + ((s.closest('label') || {}).innerText || '')
+    + ' ' + ((document.querySelector('label[for="' + s.id + '"]') || {}).innerText || ''));
+  const sels = [...document.querySelectorAll('select')].filter(s => vis(s) && has(s));
+  const hit = sels.find(named) || (sels.length === 1 ? sels[0] : null);
+  if (!hit) return false;
+  hit.setAttribute('data-orderbot-qty', '1');
   return true;
 }"""
 # Untick "Save as primary address": 'unticked' / 'already' / 'missing' / 'stuck'.

@@ -563,3 +563,38 @@ def test_ebay_us_without_a_payment_setting_pays_nothing(page, monkeypatch):
     monkeypatch.setattr(us, "payment_setting", lambda: "")
     with pytest.raises(base.VendorError, match="ebay_us_payment"):
         us.EbayUS(Account("e", "ebay", "us", "eBay US")).submit_order(page)
+
+
+def test_ebay_us_quantity_is_taken_only_when_the_box_is_left(page, monkeypatch):
+    """Like eBay: the typed quantity counts once the box loses focus (change event); Buy It Now carries it."""
+    import vendors.ebay as ebay_us
+    monkeypatch.setattr(ebay_us, "settle", fast_settle)
+    item = EBAY_US_ITEM.replace(
+        '<input id="qtyTextBox" value="1">',
+        '<input id="qtyTextBox" value="1" onchange="document.querySelector(\'[data-testid=x-bin-action] a\').href'
+        ' = \'https://pay.ebay.com/rxo?action=create&item=370591359366&qty=\' + this.value">')
+    serve_us(page, item)
+    page.goto("https://www.ebay.com/itm/370591359366")
+    v = ebay_us.Ebay(Account("e", "ebay", "us", "eBay US"))
+    v.set_quantity(page, 2)
+    v.add_to_cart(page)
+    assert "qty=2" in page.url
+
+
+def test_ebay_us_checkout_with_one_item_is_set_to_the_order_quantity(page, monkeypatch):
+    import vendors.ebay_us as us
+    monkeypatch.setattr(us, "settle", fast_settle)
+    html = us_checkout().replace('<select id="q">', '<select id="q" aria-label="Quantity" onchange="document.querySelector(\'aside p\')'
+                                 '.innerText = \'Item (\' + this.value + \') US $165.82\'">')
+    pages = {"www.ebay.com/itm/": EBAY_US_ITEM, "pay.ebay.com/rxo": html}
+    page.context.route("**/*", lambda route: route.fulfill(
+        status=200, content_type="text/html",
+        body=next((pages[k] for k in pages if k in route.request.url), "<html><body>not found</body></html>")))
+    page.goto("https://www.ebay.com/itm/370591359366")
+    v = us.EbayUS(Account("e", "ebay", "us", "eBay US"))
+    v.add_to_cart(page)
+
+    class Two(UsLine):
+        buy_qty = 2
+    v.check_item_count(page, Two())          # 1 shown: set to 2, then the summary says 2
+    assert "Item (2)" in page.inner_text("aside")

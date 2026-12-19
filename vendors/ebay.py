@@ -31,6 +31,29 @@ class Ebay(Vendor):
                      "[data-testid='x-bin-action'] button", "a:text-is('Buy It Now')", "button:text-is('Buy It Now')",
                      "span:text-is('Buy It Now')", "a:text-is('Buy it now')", "button:text-is('Buy it now')"]
 
+    def set_quantity(self, page, qty):
+        """Type the quantity, then leave the box (Tab) the way a person does: eBay only takes the new quantity when
+        the box loses focus, and Buy It Now right after a plain fill bought 1. Checkout checks it again."""
+        super().set_quantity(page, qty)
+        loc = first_visible(page, self.qty_selectors, 1000)
+        if loc is None:
+            return
+        try:
+            loc.press("Tab")
+        except Exception:
+            try:
+                loc.evaluate("e => { e.dispatchEvent(new Event('change', {bubbles: true})); e.blur(); }")
+            except Exception:
+                pass
+        settle(page, 1500)  # eBay redraws the price / Buy It Now for the quantity
+        try:
+            now = str(loc.input_value()).strip()
+        except Exception:
+            return
+        if now != str(qty):
+            raise VendorError(f"eBay did not keep quantity {qty} (the box shows {now or 'nothing'}); nothing bought")
+        log.info("      quantity %s taken", qty)
+
     def add_to_cart(self, page):
         """Buy It Now. When it is not found, the error lists the buy box's own buttons (Add to cart, Make offer,
         Place bid ...) and says when the item has no Buy It Now at all, instead of the page header's buttons."""
