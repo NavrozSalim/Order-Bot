@@ -277,8 +277,9 @@ class EbayAU(Ebay):
         text = body_text(page)
         said = "; ".join(x.group(0) for x in [ITEM_LINE_RE.search(text), QTY_TEXT_RE.search(text)] if x)
         raise VendorError(f"eBay checkout has {got} item(s) but this order is for {want}; not bought"
-                          + (f"; checkout shows: {said}" if said else "")
-                          + (f"; item price {self.unit_price}" if getattr(self, "unit_price", None) else ""))
+                          + (f"; checkout shows: {' '.join(said.split())}" if said else "")
+                          + (f"; item price {self.unit_price}" if getattr(self, "unit_price", None) else "")
+                          + (f"; Quantity control: {self.qty_control}" if getattr(self, "qty_control", "") else ""))
 
     def quantity_shown(self, page, want):
         """True when checkout shows the order's quantity another way than "Item (N)" (which counts listings on
@@ -298,25 +299,48 @@ class EbayAU(Ebay):
                 return True
         return False
 
-    @staticmethod
-    def set_checkout_quantity(page, want):
-        """The Quantity dropdown of the item in checkout ("Review order"): choose ``want``. True when it was set."""
+    def set_checkout_quantity(self, page, want):
+        """The item's Quantity control in checkout: choose ``want``. It is found by its "Quantity" label and may be
+        a dropdown, eBay's own list button (click it, then the option) or a text box. True when something was set;
+        the caller reads the page again to see that it took."""
         try:
-            sel = page.evaluate(_MARK_QTY_SELECT_JS, str(want))
+            kind = page.evaluate(_MARK_QTY_CONTROL_JS, str(want)) or ""
         except Exception:
-            sel = False
-        if not sel:
-            log.info("      checkout has no quantity dropdown with %d in it", want)
+            kind = ""
+        self.qty_control = kind or "none"
+        if not kind:
+            log.info("      checkout shows no Quantity control")
             return False
         loc = page.locator("[data-orderbot-qty]").first
+        log.info("      checkout Quantity control (%s): set %d", kind, want)
         try:
-            loc.select_option(str(want), timeout=4000)
-        except Exception:
-            try:
-                loc.select_option(label=str(want), timeout=2000)
-            except Exception:
-                return False
-        log.info("      checkout quantity set to %d", want)
+            if kind == "select":
+                try:
+                    loc.select_option(str(want), timeout=4000)
+                except Exception:
+                    try:
+                        loc.select_option(label=str(want), timeout=2000)
+                    except Exception:  # a dropdown eBay draws over with its own button: choose it on the element
+                        loc.evaluate("""(s, want) => { const o = [...s.options].find(o => o.value.trim() === want
+                            || o.text.trim() === want); s.value = o.value;
+                            s.dispatchEvent(new Event('input', {bubbles: true}));
+                            s.dispatchEvent(new Event('change', {bubbles: true})); }""", str(want))
+            elif kind == "input":
+                loc.fill(str(want))
+                loc.press("Tab")
+            else:  # a button that opens a list of quantities
+                click_loc(page, loc)
+                settle(page, 800)
+                opt = first_visible(page, [f"[role=option]:text-is('{want}')", f"li:text-is('{want}')",
+                                           f"[role=menuitemradio]:text-is('{want}')", f"button:text-is('{want}')"], 3000)
+                if opt is None:
+                    self.qty_control = kind + " (no option " + str(want) + " in its list)"
+                    page.keyboard.press("Escape")
+                    return False
+                click_loc(page, opt)
+        except Exception as e:
+            self.qty_control = f"{kind} ({type(e).__name__})"
+            return False
         return True
 
     def read_checkout_total(self, page):
@@ -618,21 +642,37 @@ _MARK_IN_SEND_TO_JS = r"""([text, strict]) => {
   hit.setAttribute('data-orderbot-click', '1');
   return true;
 }"""
-# The checkout item's Quantity dropdown (a <select> named / labelled quantity, or the only select with ``want`` as
-# an option in the Review order section): marked with data-orderbot-qty. True when found.
-_MARK_QTY_SELECT_JS = r"""(want) => {
+# The checkout item's Quantity control, marked with data-orderbot-qty: 'select' (a dropdown with ``want`` in it),
+# 'input' (a text box) or 'button' (eBay's list button / combobox that opens the quantities); '' when none.
+# Found by name / aria-label (qty, quantity), else next to an element whose own text is "Quantity" or "Qty".
+_MARK_QTY_CONTROL_JS = r"""(want) => {
   const vis = e => { const r = e.getBoundingClientRect(), s = getComputedStyle(e);
     return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none'; };
   document.querySelectorAll('[data-orderbot-qty]').forEach(e => e.removeAttribute('data-orderbot-qty'));
-  const has = s => [...s.options].some(o => (o.value || o.text).trim() === want || o.text.trim() === want);
-  const named = s => /qty|quantity/i.test((s.id || '') + ' ' + (s.name || '') + ' ' + (s.getAttribute('aria-label') || '')
-    + ' ' + ((s.closest('label') || {}).innerText || '')
-    + ' ' + ((document.querySelector('label[for="' + s.id + '"]') || {}).innerText || ''));
-  const sels = [...document.querySelectorAll('select')].filter(s => vis(s) && has(s));
-  const hit = sels.find(named) || (sels.length === 1 ? sels[0] : null);
-  if (!hit) return false;
-  hit.setAttribute('data-orderbot-qty', '1');
-  return true;
+  const CONTROLS = 'select, input:not([type=hidden]):not([type=checkbox]):not([type=radio]), '
+    + 'button[aria-haspopup], [role=combobox], [aria-haspopup=listbox], button.listbox-button__control';
+  const kind = c => c.tagName === 'SELECT' ? 'select' : c.tagName === 'INPUT' ? 'input' : 'button';
+  const usable = c => {
+    if (c.tagName === 'SELECT') return [...c.options].some(o => o.value.trim() === want || o.text.trim() === want);
+    return vis(c) && !c.disabled;
+  };
+  const pick = c => { c.setAttribute('data-orderbot-qty', '1'); return kind(c); };
+  const named = [...document.querySelectorAll(CONTROLS)].filter(c => /\b(qty|quantity)\b/i.test(
+    (c.id || '') + ' ' + (c.name || '') + ' ' + (c.getAttribute('aria-label') || '')));
+  for (const c of named) if (usable(c) && (vis(c) || c.tagName === 'SELECT')) return pick(c);
+  const labels = [...document.querySelectorAll('label, span, div, p, dt, h3, h4')]
+    .filter(e => vis(e) && /^(quantity|qty)\s*:?$/i.test((e.innerText || '').trim()));
+  for (const l of labels) {
+    const target = l.htmlFor ? document.getElementById(l.htmlFor) : null;
+    if (target && target.matches(CONTROLS) && usable(target)) return pick(target);
+    let box = l;
+    for (let k = 0; k < 4 && box; k++) {
+      const c = [...box.querySelectorAll(CONTROLS)].find(usable);
+      if (c) return pick(c);
+      box = box.parentElement;
+    }
+  }
+  return '';
 }"""
 # Untick "Save as primary address": 'unticked' / 'already' / 'missing' / 'stuck'.
 _UNTICK_PRIMARY_JS = r"""() => {

@@ -620,3 +620,47 @@ def test_ebay_us_item_1_with_twice_the_price_is_one_listing_of_two(page):
     with pytest.raises(base.VendorError, match=r"checkout shows: Item \(1\) US \$16\.00") as e:
         v.check_item_count(page, Two())                # really one: not bought
     assert "item price 16.00" in str(e.value)
+
+
+QTY_SCRIPT = """<script>function setq(n){ document.getElementById('sum').innerText = 'Item (1) US $' + (16 * n).toFixed(2);
+  document.getElementById('shown').innerText = n; }</script>"""
+QTY_LISTBOX = """<section><p>Wall Mount Bracket</p><div class="qty"><span>Quantity</span>
+<span class="listbox-button"><button type="button" aria-haspopup="listbox" id="qbtn"
+ onclick="document.getElementById('lb').hidden = false"><span id="shown">1</span></button>
+<div role="listbox" id="lb" hidden><div role="option" onclick="setq(1)">1</div><div role="option"
+ onclick="setq(2); document.getElementById('lb').hidden = true">2</div><div role="option">3</div></div></span></div></section>
+<aside><p id="sum">Item (1) US $16.00</p></aside>"""
+QTY_INPUT = """<section><p>Wall Mount Bracket</p><label for="qin">Quantity</label>
+<input id="qin" value="1" onchange="setq(Number(this.value))"><span id="shown" hidden>1</span></section>
+<aside><p id="sum">Item (1) US $16.00</p></aside>"""
+QTY_HIDDEN_SELECT = """<section><p>Wall Mount Bracket</p><div><span>Quantity</span>
+<select name="quantity" style="opacity:0;position:absolute;width:1px;height:1px" onchange="setq(Number(this.value))">
+<option>1</option><option>2</option><option>3</option></select><button type="button"><span id="shown">1</span></button></div></section>
+<aside><p id="sum">Item (1) US $16.00</p></aside>"""
+
+
+@pytest.mark.parametrize("control", [QTY_LISTBOX, QTY_INPUT, QTY_HIDDEN_SELECT], ids=["listbox", "input", "hidden-select"])
+def test_ebay_checkout_quantity_control_is_set_to_the_order_quantity(page, control):
+    import vendors.ebay_us as us
+    from decimal import Decimal
+
+    class Two(UsLine):
+        buy_qty = 2
+    _summary(page, control + QTY_SCRIPT)
+    v = us.EbayUS(Account("e", "ebay", "us", "eBay US"))
+    v.unit_price = Decimal("16.00")
+    v.check_item_count(page, Two())                 # Quantity 1 / $16.00 shown: set to 2, then $32.00
+    assert "$32.00" in page.inner_text("#sum")
+
+
+def test_ebay_checkout_without_a_quantity_control_says_so(page):
+    import vendors.ebay_us as us
+    from decimal import Decimal
+
+    class Two(UsLine):
+        buy_qty = 2
+    _summary(page, "<section><p>Quantity 1</p></section><aside><p>Item (1) US $16.00</p></aside>")
+    v = us.EbayUS(Account("e", "ebay", "us", "eBay US"))
+    v.unit_price = Decimal("16.00")
+    with pytest.raises(base.VendorError, match="Quantity control: none"):
+        v.check_item_count(page, Two())
