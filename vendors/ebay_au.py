@@ -27,13 +27,14 @@ from core.address import split_name
 from core.attention import wait_for_human
 from core.price import parse_price
 from .base import (ChallengeError, VendorError, address_keys, body_text, choose_state, click_loc, click_optional,
-                   fill_field, first_visible, pause, settle)
+                   fill_field, first_visible, pause, settle, wait_visible)
 from .ebay import Ebay
 
 log = logging.getLogger("orderbot")
 
 DELIVERY_DAYS = 7
-CHECKOUT_WAIT_MS = 30000
+CHECKOUT_WAIT_MS = 40000   # after Buy It Now, how long eBay may take to open checkout
+CHECKOUT_RETRY_S = 12      # still on the item page after this: Buy It Now once more
 SEND_TO_WAIT_S = 20     # after adding the address, how long the Send to box may take to show it
 SEND_TO_TRIES = 15
 PAYPAL_WAIT_SECONDS = 90
@@ -75,10 +76,10 @@ class EbayAU(Ebay):
 
     # ---- checkout: Send to ---------------------------------------------------------------------------------
     def fill_shipping(self, page, line):
-        if first_visible(page, CHECKOUT_READY, CHECKOUT_WAIT_MS) is None:
-            self.guard(page)
-            if first_visible(page, CHECKOUT_READY, 10000) is None:
-                raise VendorError("eBay checkout did not open after Buy It Now; " + _where(page))
+        if not self.wait_for_checkout(page):
+            again = " (Buy It Now was clicked twice)" if getattr(self, "bin_clicked_again", False) else ""
+            raise VendorError(f"eBay checkout did not open within {CHECKOUT_WAIT_MS // 1000} s of Buy It Now{again}; "
+                              "nothing bought; " + _where(page) + _open_panel(page))
         self.guard(page)
         if self.send_to_is_customer(page, line):
             log.info("      Send to already shows the customer's address")
@@ -91,6 +92,34 @@ class EbayAU(Ebay):
                                  if getattr(self, "address_list_seen", False) else "")
                               + "; Send to section: " + self.address_list_text(page)[:400]
                               + "; " + _where(page))
+
+    def wait_for_checkout(self, page):
+        """After Buy It Now: up to CHECKOUT_WAIT_MS for eBay's checkout page, looked for every second (eBay can take
+        a while to open it, and the item page stays on screen meanwhile). Still on the item page after
+        CHECKOUT_RETRY_S seconds: Buy It Now is clicked once more (it only opens checkout; nothing is paid)."""
+        start = time.monotonic()
+        deadline = start + CHECKOUT_WAIT_MS / 1000
+        clicked_again = self.bin_clicked_again = False
+        while True:
+            # The item page can show "Ships to"; checkout counts only once the item page is gone.
+            if "/itm/" not in (page.url or "") and wait_visible(page, CHECKOUT_READY, 500) is not None:
+                return True
+            if time.monotonic() >= deadline:
+                return False
+            self.guard(page)
+            if not clicked_again and "/itm/" in (page.url or "") and time.monotonic() - start >= CHECKOUT_RETRY_S:
+                clicked_again = True
+                loc = first_visible(page, self.add_selectors, 1500)
+                if loc is not None:
+                    self.bin_clicked_again = True
+                    log.info("      checkout not open after %d s: click Buy It Now again", CHECKOUT_RETRY_S)
+                    click_loc(page, loc)
+                    settle(page)
+                    continue
+            try:
+                page.wait_for_timeout(1000)
+            except Exception:
+                return False
 
     def wait_for_customer_send_to(self, page, line):
         """After the address is added eBay may leave Send to on "Select a delivery address": open the list with
@@ -510,6 +539,34 @@ _WHERE_JS = r"""() => {
     return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none'; };
   return [...new Set([...document.querySelectorAll('button, a, [role=button], input[type=submit]')].filter(vis)
     .map(b => (b.innerText || b.value || '').trim().replace(/\s+/g, ' ')).filter(t => t && t.length < 40))].slice(0, 14);
+}"""
+
+
+def _open_panel(page):
+    """What else is open after Buy It Now: a window over the item page, or checkout in another tab."""
+    parts = []
+    try:
+        text = page.evaluate(_OPEN_PANEL_JS) or ""
+    except Exception:
+        text = ""
+    if text:
+        parts.append("window on the page: " + text[:250])
+    try:
+        others = [p.url.split("?")[0] for p in page.context.pages if p is not page and "pay.ebay" in (p.url or "")]
+    except Exception:
+        others = []
+    if others:
+        parts.append("checkout opened in another tab: " + ", ".join(others))
+    return "".join("; " + p for p in parts)
+
+
+# A visible window drawn over the item page (eBay's dialogs / lightboxes): its text.
+_OPEN_PANEL_JS = r"""() => {
+  const vis = e => { const r = e.getBoundingClientRect(), s = getComputedStyle(e);
+    return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none'; };
+  const box = [...document.querySelectorAll('[role=dialog], [aria-modal=true], .lightbox-dialog, .x-overlay, .drawer-dialog')]
+    .find(vis);
+  return box ? (box.innerText || '').replace(/\s+/g, ' ').trim() : '';
 }"""
 
 

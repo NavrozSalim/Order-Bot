@@ -698,3 +698,59 @@ def test_ebay_us_store_card_not_saved_on_the_account_pays_nothing(page, monkeypa
     v.store_name = "WMS"
     with pytest.raises(base.VendorError, match="ending in 5460 is not on the payment page"):
         v.submit_order(page)
+
+
+def _slow_bin_item(js):
+    """The eBay US item page whose Buy It Now runs ``js`` instead of opening checkout at once."""
+    return EBAY_US_ITEM.replace('href="https://pay.ebay.com/rxo?action=create&item=370591359366"',
+                                f'href="#" onclick="{js};return false"')
+
+
+def _serve_bin(page, item):
+    pages = {"www.ebay.com/itm/": item, "pay.ebay.com/rxo": us_checkout()}
+    page.context.route("**/*", lambda route: route.fulfill(
+        status=200, content_type="text/html",
+        body=next((pages[k] for k in pages if k in route.request.url), "<html><body>not found</body></html>")))
+    page.goto("https://www.ebay.com/itm/370591359366")
+
+
+def test_ebay_checkout_that_opens_slowly_after_buy_it_now_is_waited_for(page, monkeypatch):
+    """Live 2026-12-21: checkout took longer than one look and the item page was still showing."""
+    import vendors.ebay_us as us
+    monkeypatch.setattr(us, "settle", fast_settle)
+    item = _slow_bin_item("setTimeout(() => { location.href = 'https://pay.ebay.com/rxo?action=create&item=1' }, 3000)")
+    assert "setTimeout" in item
+    _serve_bin(page, item)
+    v = us.EbayUS(Account("e", "ebay", "us", "eBay US"))
+    v.add_to_cart(page)
+    assert "/itm/" in page.url
+    v.fill_shipping(page, UsLine())
+    assert "pay.ebay.com/rxo" in page.url and "Dana Hill" in v.send_to_text(page)
+    assert v.bin_clicked_again is False
+
+
+def test_ebay_buy_it_now_that_did_nothing_is_clicked_once_more(page, monkeypatch):
+    import vendors.ebay_au as au
+    import vendors.ebay_us as us
+    monkeypatch.setattr(us, "settle", fast_settle)
+    monkeypatch.setattr(au, "CHECKOUT_RETRY_S", 1)
+    item = _slow_bin_item("if (window.once) { location.href = 'https://pay.ebay.com/rxo?action=create&item=1' } "
+                          "else { window.once = 1 }")
+    _serve_bin(page, item)
+    v = us.EbayUS(Account("e", "ebay", "us", "eBay US"))
+    v.add_to_cart(page)
+    v.fill_shipping(page, UsLine())
+    assert "pay.ebay.com/rxo" in page.url and v.bin_clicked_again is True
+
+
+def test_ebay_checkout_that_never_opens_says_so_and_buys_nothing(page, monkeypatch):
+    import vendors.ebay_au as au
+    import vendors.ebay_us as us
+    monkeypatch.setattr(us, "settle", fast_settle)
+    monkeypatch.setattr(au, "CHECKOUT_RETRY_S", 1)
+    monkeypatch.setattr(au, "CHECKOUT_WAIT_MS", 4000)
+    _serve_bin(page, _slow_bin_item("void 0"))
+    v = us.EbayUS(Account("e", "ebay", "us", "eBay US"))
+    v.add_to_cart(page)
+    with pytest.raises(base.VendorError, match=r"did not open within 4 s of Buy It Now \(Buy It Now was clicked twice\)"):
+        v.fill_shipping(page, UsLine())
