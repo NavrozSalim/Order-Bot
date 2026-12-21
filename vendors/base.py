@@ -56,6 +56,71 @@ _CAPTCHA_FRAME_JS = r"""() => {
 }"""
 
 
+# ---- the store's own card -------------------------------------------------------------------------------------
+# One purchase account can hold several saved cards, one per store. agent.json on the laptop says which:
+#   "store_cards": {"WMS": "5460", "ZAK": "6321", "INHA": "4002"}
+# (the store's name as on the web app, case and spaces ignored; the last 4 digits of the card).
+def _norm_store(name):
+    return re.sub(r"\s+", " ", str(name or "")).strip().lower()
+
+
+def card_for_store(store_name):
+    """Last 4 digits of the card agent.json "store_cards" sets for this store, or ""."""
+    import json
+
+    from core.browser import ROOT
+
+    want = _norm_store(store_name)
+    if not want:
+        return ""
+    try:
+        cards = json.loads((ROOT / "agent.json").read_text(encoding="utf-8-sig")).get("store_cards") or {}
+    except Exception:
+        return ""
+    for name, card in (cards.items() if isinstance(cards, dict) else []):
+        if _norm_store(name) == want:
+            digits = re.sub(r"\D", "", str(card or ""))
+            return digits[-4:] if len(digits) >= 4 else ""
+    return ""
+
+
+# How a page writes a saved card: "ending in 5460", "•••• 5460", "xxxx5460", "Visa 5460".
+_CARD_BEFORE = r"(?:ending\s+(?:in|with)\s*|[•·*]+\s*|x{2,}-?\s*|(?:visa|mastercard|master\s*card|amex|american\s+express|discover)\s+)"
+
+
+def card_shown(text, digits):
+    """True when ``text`` shows the saved card ending in ``digits``."""
+    return bool(digits) and re.search(_CARD_BEFORE + re.escape(digits) + r"\b", text or "", re.I) is not None
+
+
+# The saved card ending in the digits, on a payment page: 'checked' (already ticked), 'marked' (its radio, or the
+# row around it, marked for a real click), 'tile' (a plain button, marked for a click) or '' (not found).
+MARK_CARD_JS = r"""(digits) => {
+  const vis = e => { const r = e.getBoundingClientRect(), s = getComputedStyle(e);
+    return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none'; };
+  const re = new RegExp('""" + _CARD_BEFORE.replace("\\", "\\\\") + r"""' + digits + '\\b', 'i');
+  const label = e => ((e.innerText || '') + ' ' + (e.getAttribute('aria-label') || '')).replace(/\s+/g, ' ');
+  const radios = 'input[type=radio], [role=radio]';
+  // the row of one radio: its parents up to the one that also holds another radio
+  const rowOf = r => { let e = r; for (let i = 0; i < 6 && e.parentElement; i++) {
+    if (e.parentElement.querySelectorAll(radios).length > 1) break; e = e.parentElement; } return e; };
+  document.querySelectorAll('[data-orderbot-click]').forEach(e => e.removeAttribute('data-orderbot-click'));
+  for (const r of document.querySelectorAll(radios)) {
+    const box = document.querySelector('label[for="' + r.id + '"]') || r.closest('label') || rowOf(r);
+    if (!re.test(label(r) + ' ' + (box ? label(box) : ''))) continue;
+    if (r.checked || r.getAttribute('aria-checked') === 'true') return 'checked';
+    (vis(r) ? r : box).setAttribute('data-orderbot-click', '1');
+    return 'marked';
+  }
+  const hit = [...document.querySelectorAll('button, [role=button], label')].find(e => vis(e) && re.test(label(e)));
+  if (!hit) return '';
+  if (hit.getAttribute('aria-pressed') === 'true' || hit.getAttribute('aria-checked') === 'true'
+      || /selected/i.test(hit.className)) return 'checked';
+  hit.setAttribute('data-orderbot-click', '1');
+  return 'tile';
+}"""
+
+
 # Human pace: pages finish loading, then a short random pause; typing is key by key.
 PAUSE_MIN_MS, PAUSE_MAX_MS = 400, 900
 TYPE_DELAY_MS = (30, 80)
@@ -508,6 +573,37 @@ class Vendor:
         except Exception:
             pass
         return None
+
+    store_name = ""             # the web app store this run buys for (--store-name): picks the store's card
+
+    def store_card(self):
+        """Last 4 digits of the card this store pays with (agent.json "store_cards"), or "" when none is set."""
+        return card_for_store(self.store_name)
+
+    def choose_saved_card(self, page, digits):
+        """Tick the saved card ending in ``digits`` on the payment page (a real click) and check it took. A card drawn
+        as a plain button (no radio, no selected state to read) counts as chosen once it was clicked."""
+        clicked = False
+        for _ in range(3):
+            try:
+                state = page.evaluate(MARK_CARD_JS, digits)
+            except Exception:
+                state = ""
+            if state == "checked" or state == "tile" and clicked:
+                log.info("      pay with the card ending in %s", digits)
+                return
+            if state in ("marked", "tile"):
+                clicked = True
+                click_loc(page, page.locator("[data-orderbot-click]").first)
+                settle(page, 1500)
+                continue
+            more = first_visible(page, ["button:text-is('Show more')", "a:text-is('Show more')",
+                                        "a:has-text('Show more payment')", "button:has-text('Show more payment')"], 1500)
+            if more is not None:
+                click_loc(page, more)
+                settle(page, 1000)
+        raise VendorError(f"the saved card ending in {digits} is not on the payment page (or could not be ticked); "
+                          "nothing paid; " + page_buttons(page))
 
     def phone_for_form(self, line):
         """What goes in the address form's phone box. US shops: the customer's ZIP code (5 digits), never the

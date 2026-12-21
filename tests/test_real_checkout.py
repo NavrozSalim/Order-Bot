@@ -849,3 +849,62 @@ def test_costway_recheck_signed_out_asks_to_sign_in(page):
     v = cw.CostwayAU(Account("c", "costway_au", "au", "Profile 1"))
     with pytest.raises(base.VendorError, match="could not be read"):
         v.find_order_number(page, Line())
+
+
+# ---------------------------------------------------------------------------------------------- Amazon: store's card
+# One Amazon account, a different saved card per store (agent.json "store_cards").
+AMZ_PAY_REVIEW = """<html><body><h1>Review your order</h1>
+<div id="ship"><h2>Delivering to Dana Hill</h2>3216 OAK STREET, KELLER, TX <a href="#">Change</a></div>
+<div id="pay"><h2>Payment method</h2>Paying with <span id="card"></span>
+ <a href="#" onclick="location.href='/checkout/p/payselect';return false">Change</a></div>
+""" + a_btn("placeOrder", "Place your order", "location.href='/gp/buy/thankyou'") + """
+<script>document.getElementById('card').innerText = 'Visa ending in ' +
+  (new URLSearchParams(location.search).get('card') || '1111');</script></body></html>"""
+AMZ_PAY_SELECT = """<html><body><h1>Select a payment method</h1>
+<div class="row"><input type="radio" name="ppw-instrumentRowSelection" checked><span>Visa ending in 1111</span></div>
+<div class="row"><input type="radio" name="ppw-instrumentRowSelection"><span>Mastercard ending in 5460</span></div>
+<div class="row"><input type="radio" name="ppw-instrumentRowSelection"><span>Visa ending in 6321</span></div>
+""" + a_btn("payContinue", "Use this payment method",
+            "location.href='/checkout/p/review?card=' + document.querySelector("
+            "'input[name=ppw-instrumentRowSelection]:checked').nextElementSibling.textContent.slice(-4)") + """
+</body></html>"""
+
+
+def store_card_page(page, monkeypatch, card, review="/checkout/p/review"):
+    serve(page, {"/checkout/p/review": AMZ_PAY_REVIEW, "/checkout/p/payselect": AMZ_PAY_SELECT})
+    monkeypatch.setattr(base, "card_for_store", lambda name: card if name == "WMS" else "")
+    page.goto("https://www.amazon.com" + review)
+    v = amz.Amazon(Account("a", "amazon", "us", "Default"))
+    v.store_name = "WMS"
+    return v
+
+
+def test_amazon_review_with_another_card_is_changed_to_the_stores_card(page, monkeypatch):
+    v = store_card_page(page, monkeypatch, "5460")
+    v.pay_with_store_card(page, AmzLine())
+    assert "card=5460" in page.url and "ending in 5460" in page.inner_text("#pay")
+
+
+def test_amazon_review_that_already_shows_the_stores_card_is_left_alone(page, monkeypatch):
+    v = store_card_page(page, monkeypatch, "6321", review="/checkout/p/review?card=6321")
+    v.pay_with_store_card(page, AmzLine())
+    assert page.url.endswith("card=6321")
+
+
+def test_amazon_store_card_missing_from_the_account_is_not_ordered(page, monkeypatch):
+    v = store_card_page(page, monkeypatch, "9999")
+    with pytest.raises(base.VendorError, match="ending in 9999 is not on the payment page"):
+        v.pay_with_store_card(page, AmzLine())
+
+
+def test_amazon_store_without_a_card_keeps_amazons_selected_card(page, monkeypatch):
+    v = store_card_page(page, monkeypatch, "5460")
+    v.store_name = "Another store"
+    v.pay_with_store_card(page, AmzLine())
+    assert page.url.endswith("/checkout/p/review")
+
+
+def test_amazon_payment_step_ticks_the_stores_card(page, monkeypatch):
+    v = store_card_page(page, monkeypatch, "6321", review="/checkout/p/payselect")
+    v.address_to_review(page, AmzLine())
+    assert "card=6321" in page.url

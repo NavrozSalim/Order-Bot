@@ -31,6 +31,8 @@ def parse_args(region_key, argv=None):
     ap.add_argument("--read-products", action="store_true",
                     help="buy nothing: open each product page and report its price and stock (the web app's "
                          "scraper could not read it)")
+    ap.add_argument("--store-name", default="",
+                    help="the web app store this run buys for: picks its card from agent.json \"store_cards\"")
     ap.add_argument("--accounts-file", default=str(ROOT / "accounts.json"))
     ap.add_argument("--output-dir", default=str(ROOT / "output"))
     return ap.parse_args(argv)
@@ -626,7 +628,13 @@ def main(region_key, argv=None, *, session_factory=None, vendor_factory=None):
     store.flush(lines)
     code = 0
     try:
-        process_lines(lines, mapping, account, vendor_factory(account), store,
+        vendor = vendor_factory(account)
+        if args.store_name:
+            from vendors.base import card_for_store
+            vendor.store_name = args.store_name
+            card = card_for_store(args.store_name)
+            log.info("store %s%s", args.store_name, f", pays with its card ending in {card}" if card else "")
+        process_lines(lines, mapping, account, vendor, store,
                       args.place and not args.lookup_orders and not args.read_products,
                       lazy, lookup=args.lookup_orders, read=args.read_products)
         store.flush(lines)  # once more at the end, in case the last save found the file busy

@@ -10,7 +10,7 @@ from core.address import split_name
 from core.price import parse_price
 from core.stock import IN_STOCK_NO_NUMBER, parse_stock
 from .base import (goto, click_loc, scroll_to, type_into, Vendor, VendorError, body_text, choose_state, click_optional,
-                   click_required, fill_field,
+                   click_required, fill_field, card_shown,
                    address_keys, find_required, first_visible, page_buttons, settle, wait_visible)
 
 log = logging.getLogger("orderbot")
@@ -130,6 +130,7 @@ class Amazon(Vendor):
         log.info("      check the customer's address on the review page")
         self.confirm_address_shown(page, line)
         self.check_item_count(page, line, "review page")
+        self.pay_with_store_card(page, line)
 
     @staticmethod
     def check_item_count(page, line, where):
@@ -147,6 +148,55 @@ class Amazon(Vendor):
         if got != want:
             raise VendorError(f"the {where} shows {got} item(s) but this order is for {want}; not ordered "
                               "(check the purchase account's cart)")
+
+    def pay_with_store_card(self, page, line):
+        """One Amazon account, a different saved card per store (agent.json "store_cards"): the review page must pay
+        with this store's card. When it shows another card, the payment method is changed to the store's card
+        (Change -> tick the card -> Use this payment method) and the review page is read again. Nothing is ordered
+        unless the review page shows the store's card. A store with no card set pays with Amazon's selected card."""
+        digits = self.store_card()
+        if not digits:
+            if self.store_name:
+                log.info("      store %s has no card in agent.json \"store_cards\": Amazon's selected card pays",
+                         self.store_name)
+            return
+        if card_shown(_payment_text(page), digits):
+            log.info("      review page pays with the card ending in %s (store %s)", digits, self.store_name)
+            return
+        log.info("      review page shows %r, not the card ending in %s (store %s): change the payment method",
+                 _payment_text(page)[:120], digits, self.store_name)
+        if not self.open_payment_change(page):
+            raise VendorError(f"store {self.store_name} pays with the card ending in {digits}, the review page shows "
+                              f"{_payment_text(page)[:150]!r} and its payment 'Change' was not found; not ordered; "
+                              + page_buttons(page))
+        settle(page, 2000)
+        self.guard(page)
+        self.choose_saved_card(page, digits)
+        if click_optional(page, PAYMENT_CONTINUE, 6000):
+            settle(page, 2000)
+        self.address_to_review(page, line)
+        if find_required(page, self.place_selectors) is None:
+            raise VendorError("review page with 'Place your order' not reached after changing the card; not ordered; "
+                              + page_buttons(page))
+        if not card_shown(_payment_text(page), digits):
+            raise VendorError(f"store {self.store_name} pays with the card ending in {digits} but the review page shows "
+                              f"{_payment_text(page)[:150]!r}; not ordered")
+        log.info("      review page now pays with the card ending in %s (store %s)", digits, self.store_name)
+
+    def open_payment_change(self, page):
+        """Click the review page's payment "Change" (not the address one). True when clicked."""
+        loc = first_visible(page, PAYMENT_CHANGE, 1500)
+        if loc is None:
+            try:
+                if page.evaluate(_MARK_PAY_CHANGE_JS):
+                    loc = page.locator("[data-orderbot-click]").first
+            except Exception:
+                loc = None
+        if loc is None:
+            return False
+        log.info("      click Change (payment method)")
+        click_loc(page, loc)
+        return True
 
     def checkout_step(self, page, wait_ms=None):
         """Which checkout page is showing once it has loaded: "address" (list of saved addresses), "payment",
@@ -186,6 +236,8 @@ class Amazon(Vendor):
             elif self.before_you_go(page):
                 pass
             elif step == "payment":
+                if self.store_card():
+                    self.choose_saved_card(page, self.store_card())
                 click_optional(page, PAYMENT_CONTINUE, 4000)
             elif not click_optional(page, _btn("Continue"), 2000):
                 page.wait_for_timeout(2000)   # still drawing: look again
@@ -992,6 +1044,37 @@ def _btn(text):
 DELIVER_HERE = _btn("Deliver to this address") + ["a:has-text('Deliver to this address')"]
 PAYMENT_CONTINUE = ["input[name*='SetPaymentPlanSelectContinueEvent']"] + _btn("Use this payment method")
 SHOW_MORE_ADDRESSES = _btn("Show more addresses") + ["a:has-text('Show more addresses')"]
+# The review page's payment "Change" (the address has its own Change): by id / label first, else _MARK_PAY_CHANGE_JS.
+PAYMENT_CHANGE = ["#payChangeButtonId", "a[aria-label*='payment method' i]", "button[aria-label*='payment method' i]",
+                  "[data-testid*='payment' i] a:text-is('Change')", "[id*='payment' i] a:text-is('Change')"]
+
+# The "Change" whose own section (the parents up to one holding a second Change) talks about paying.
+_MARK_PAY_CHANGE_JS = r"""() => {
+  const vis = e => { const r = e.getBoundingClientRect(), s = getComputedStyle(e);
+    return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none'; };
+  const isChange = e => /^change$/i.test(((e.innerText || e.value || '') + '').trim());
+  const ctrls = 'a, button, [role=button], input[type=submit], input[type=button]';
+  document.querySelectorAll('[data-orderbot-click]').forEach(e => e.removeAttribute('data-orderbot-click'));
+  for (const c of [...document.querySelectorAll(ctrls)].filter(e => vis(e) && isChange(e))) {
+    let e = c;
+    for (let i = 0; i < 8 && e.parentElement; i++) {
+      e = e.parentElement;
+      if ([...e.querySelectorAll(ctrls)].filter(isChange).length > 1) break;
+      if (/paying with|payment method|pay with|payment information/i.test(e.innerText || '')) {
+        c.setAttribute('data-orderbot-click', '1');
+        return true;
+      }
+    }
+  }
+  return false;
+}"""
+
+
+def _payment_text(page):
+    """The review page's payment lines ("Paying with Visa 5460", "Payment method ... ending in 5460"), else the page."""
+    text = body_text(page)
+    parts = re.findall(r"(?:paying with|payment method|pay with)[\s\S]{0,160}", text, re.I)
+    return re.sub(r"\s+", " ", " | ".join(parts) if parts else text).strip()
 
 
 USE_ADDRESS = ["#address-ui-widgets-form-submit-button input.a-button-input",

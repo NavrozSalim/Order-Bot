@@ -664,3 +664,37 @@ def test_ebay_checkout_without_a_quantity_control_says_so(page):
     v.unit_price = Decimal("16.00")
     with pytest.raises(base.VendorError, match="Quantity control: none"):
         v.check_item_count(page, Two())
+
+
+def test_ebay_us_store_card_comes_before_the_laptop_payment_setting(page, monkeypatch):
+    """One eBay account, a card per store: agent.json "store_cards" picks the card even when "ebay_us_payment" is PayPal."""
+    import vendors.ebay_us as us
+    monkeypatch.setattr(us, "settle", fast_settle)
+    monkeypatch.setattr(base, "settle", fast_settle)
+    monkeypatch.setattr(us, "payment_setting", lambda: "paypal")
+    monkeypatch.setattr(base, "card_for_store", lambda name: {"ZAK": "6321", "WMS": "5460"}.get(name, ""))
+    pages = {"www.ebay.com/itm/": EBAY_US_ITEM, "pay.ebay.com/rxo/success": SUCCESS, "pay.ebay.com/rxo": us_checkout()}
+    keys = sorted(pages, key=len, reverse=True)
+    page.context.route("**/*", lambda route: route.fulfill(
+        status=200, content_type="text/html",
+        body=next((pages[k] for k in keys if k in route.request.url), "<html><body>not found</body></html>")))
+    page.goto("https://www.ebay.com/itm/370591359366")
+    v = us.EbayUS(Account("e", "ebay", "us", "eBay US"))
+    v.store_name = "ZAK"
+    v.add_to_cart(page)
+    v.fill_shipping(page, UsLine())
+    v.choose_delivery(page, UsLine(), today=TODAY)
+    v.submit_order(page)
+    assert "paid with card6321" in v._done_page.inner_text("body")
+
+
+def test_ebay_us_store_card_not_saved_on_the_account_pays_nothing(page, monkeypatch):
+    import vendors.ebay_us as us
+    monkeypatch.setattr(us, "settle", fast_settle)
+    monkeypatch.setattr(base, "settle", fast_settle)
+    monkeypatch.setattr(base, "card_for_store", lambda name: "5460")
+    page.set_content(us_checkout())
+    v = us.EbayUS(Account("e", "ebay", "us", "eBay US"))
+    v.store_name = "WMS"
+    with pytest.raises(base.VendorError, match="ending in 5460 is not on the payment page"):
+        v.submit_order(page)

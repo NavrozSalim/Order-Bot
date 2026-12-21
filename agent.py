@@ -101,6 +101,8 @@ def build_command(job, python, workdir):
     cmd = [python, SCRIPTS[job["region"]], "--marketplace", job["marketplace"],
            "--orders", str(workdir / "orders.xlsx"), "--mapping", str(workdir / "mapping.xlsx"),
            "--account", job["account"]]
+    if job.get("store_name"):
+        cmd += ["--store-name", job["store_name"]]   # picks the store's card (agent.json "store_cards")
     if job.get("kind") == "lookup_order":
         cmd.append("--lookup-orders")  # Recheck order ID: buys nothing
     elif job.get("kind") == "read_product":
