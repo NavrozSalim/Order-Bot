@@ -754,3 +754,53 @@ def test_ebay_checkout_that_never_opens_says_so_and_buys_nothing(page, monkeypat
     v.add_to_cart(page)
     with pytest.raises(base.VendorError, match=r"did not open within 4 s of Buy It Now \(Buy It Now was clicked twice\)"):
         v.fill_shipping(page, UsLine())
+
+
+def _us_to_send_to(page, html):
+    import vendors.ebay_us as us
+    pages = {"www.ebay.com/itm/": EBAY_US_ITEM, "pay.ebay.com/rxo": html}
+    page.context.route("**/*", lambda route: route.fulfill(
+        status=200, content_type="text/html",
+        body=next((pages[k] for k in pages if k in route.request.url), "<html><body>not found</body></html>")))
+    page.goto("https://www.ebay.com/itm/370591359366")
+    v = us.EbayUS(Account("e", "ebay", "us", "eBay US"))
+    v.add_to_cart(page)
+    v.fill_shipping(page, UsLine())
+    return v
+
+
+def test_ebay_us_address_check_keeps_you_provided_not_we_recommend(page, monkeypatch):
+    import vendors.ebay_us as us
+    monkeypatch.setattr(us, "settle", fast_settle)
+    html = us_checkout().replace("closedView();\n</script></body></html>", CONFIRM_DIALOG)
+    assert "You provided" in html
+    v = _us_to_send_to(page, html)
+    assert page.evaluate("window.recommended") is False          # "You provided" was ticked
+    assert page.evaluate("window.saved")["street"] == "3216 Oak Street"
+    assert "Dana Hill" in v.send_to_text(page)
+
+
+# The real eBay US window can open after the form is gone, as tiles with a Confirm button.
+LATE_PROVIDED = r"""
+window.origAdd = addAddr;
+addAddr = function(){
+  if (!v('firstName') || !v('addressLine1')) return;
+  document.getElementById('addr').style.display = 'none';   // the form closes while eBay checks the address
+  setTimeout(() => document.body.insertAdjacentHTML('beforeend', '<div role="dialog" id="dlg"><h2>Verify your address</h2>'
+    + '<div role="radio" aria-checked="true" id="rec" onclick="tick(this)"><b>We recommend</b> 3216 OAK ST</div>'
+    + '<div role="radio" aria-checked="false" id="own" onclick="tick(this)"><b>You provided</b> 3216 Oak Street</div>'
+    + '<button onclick="window.recommended = document.getElementById(\'rec\').getAttribute(\'aria-checked\') === \'true\'; '
+    + 'document.getElementById(\'dlg\').remove(); document.getElementById(\'addr\').style.display = \'\'; window.origAdd()">Confirm</button></div>'), 1200);
+};
+function tick(el){ document.querySelectorAll('#dlg [role=radio]').forEach(r => r.setAttribute('aria-checked', 'false'));
+  el.setAttribute('aria-checked', 'true'); }
+closedView();
+</script></body></html>"""
+
+
+def test_ebay_us_you_provided_window_that_opens_after_the_form_closed(page, monkeypatch):
+    import vendors.ebay_us as us
+    monkeypatch.setattr(us, "settle", fast_settle)
+    v = _us_to_send_to(page, us_checkout().replace("closedView();\n</script></body></html>", LATE_PROVIDED))
+    assert page.evaluate("window.recommended") is False
+    assert "Dana Hill" in v.send_to_text(page)

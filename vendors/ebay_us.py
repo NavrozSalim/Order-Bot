@@ -4,6 +4,7 @@
    is AU-only here; eBay refuses an address it does not ship to at checkout).
 2. Checkout, "Ship to": **Change** -> **Add a new address** -> the customer's name, street, city, state, ZIP code;
    the phone box gets the customer's ZIP code (never their phone number); "Save as primary address" unticked.
+   When eBay then offers "We recommend" / "You provided", **You provided** (the address as typed) is kept.
 3. Review: quantity, the delivery option by the 7-day rule, Order total within Max Total (as eBay AU).
 4. Only with --place, paid with the store's own card when agent.json "store_cards" names one for this store
    ({"WMS": "5460", ...}: one eBay account, a different saved card per store); otherwise the way agent.json
@@ -40,6 +41,7 @@ class EbayUS(EbayAU):
     region = "us"
     SITE = "ebay.com"
     COUNTRY_WORD = "states"  # "United States" once per address
+    KEEP_PROVIDED = True     # eBay's address check: "You provided" (the customer's address), never "We recommend"
 
     def set_delivery_postcode(self, page, line):
         """eBay's postage calculator the bot knows is the AU one; on eBay US the address is checked at checkout."""

@@ -54,6 +54,7 @@ class EbayAU(Ebay):
                      "span:text-is('Buy It Now')"]
     order_re = re.compile(r"\b\d{2}-\d{5}-\d{5}\b")
     SITE = "ebay.com.au"        # the success page is looked for on this site
+    KEEP_PROVIDED = False       # eBay's address check: False = "We recommend", True = "You provided" (eBay US)
     COUNTRY_WORD = "australia"  # said once per address: twice in the Send to box = the list of addresses is open
 
     def set_delivery_postcode(self, page, line):
@@ -131,6 +132,8 @@ class EbayAU(Ebay):
         opened = 0
         self.address_list_seen = False
         for _ in range(SEND_TO_TRIES):
+            if self.keep_provided_address(page):   # the address check window can open after the form closed
+                continue
             if self.send_to_is_customer(page, line):
                 return True
             try:
@@ -218,16 +221,46 @@ class EbayAU(Ebay):
         click_loc(page, add)
         for _ in range(20):
             settle(page, 800)
+            if self.keep_provided_address(page):
+                continue
             if first_visible(page, FIRST_NAME, 300) is None:
                 break
-            if click_optional(page, RECOMMENDED_ADDRESS, 500):  # "Confirm address": eBay's postal-checked version
-                log.info("      eBay suggests a corrected address: use it")
+            if not self.KEEP_PROVIDED and click_optional(page, RECOMMENDED_ADDRESS, 500):
+                log.info("      eBay suggests a corrected address: use it")  # eBay AU: the postal-checked version
             if not click_optional(page, USE_THIS_ADDRESS, 800):
                 click_optional(page, KEEP_ENTERED, 500)
         else:
             problems = _form_alerts(page)
             raise VendorError("the address was not added" + (f"; eBay says: {problems}" if problems else "")
                               + "; not ordered")
+
+    def keep_provided_address(self, page):
+        """eBay US: after Add eBay may offer "We recommend" (its corrected address) or "You provided" (the address as
+        typed). With KEEP_PROVIDED the customer's own address is kept: "You provided" is ticked, then the window's
+        button. True when that window was handled."""
+        if not self.KEEP_PROVIDED:
+            return False
+        try:
+            state = page.evaluate(_MARK_PROVIDED_JS)
+        except Exception:
+            state = ""
+        if not state:
+            return False
+        log.info("      eBay offers 'We recommend' / 'You provided': keep 'You provided' (the customer's address)")
+        if state == "marked":
+            click_loc(page, page.locator("[data-orderbot-click]").first)
+            settle(page, 600)
+            try:
+                state = page.evaluate(_MARK_PROVIDED_JS)
+            except Exception:
+                state = ""
+            if state == "marked":
+                raise VendorError("could not tick 'You provided' in eBay's address window; not ordered; " + _where(page))
+        if not click_optional(page, USE_THIS_ADDRESS + PROVIDED_CONFIRM, 3000):
+            raise VendorError("'You provided' is ticked but the address window has no button to confirm it; "
+                              "not ordered; " + _where(page))
+        settle(page, 1500)
+        return True
 
     def _click_in_send_to(self, page, text, strict=False):
         """Click the button / link ``text`` of the Send to section; strict: never one elsewhere on the page."""
@@ -643,6 +676,29 @@ PHONE = ["input[name='phoneNumber']", "#phoneNumber", "input[id*='phone' i]", "i
 ADD_ADDRESS = ["button:text-is('Add')", "button[type=submit]:text-is('Add')"]
 RECOMMENDED_ADDRESS = ["label:has-text('We recommend')", "[role=radio]:has-text('We recommend')"]
 USE_THIS_ADDRESS = ["button:has-text('Use this address')"]
+PROVIDED_CONFIRM = ["button:text-is('Confirm')", "button:has-text('Confirm address')", "button:text-is('Continue')",
+                    "button:text-is('Done')", "button:text-is('Save')", "button:text-is('Use selected address')"]
+
+# eBay's address check window: the "You provided" choice. 'checked' (already ticked), 'marked' (marked for a real
+# click) or '' (no such window on screen).
+_MARK_PROVIDED_JS = r"""() => {
+  const vis = e => { const r = e.getBoundingClientRect(), s = getComputedStyle(e);
+    return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none'; };
+  const re = /\byou\s+(provided|entered)\b/i;
+  const radios = 'input[type=radio], [role=radio]';
+  const rowOf = r => { let e = r; for (let i = 0; i < 6 && e.parentElement; i++) {
+    if (e.parentElement.querySelectorAll(radios).length > 1) break; e = e.parentElement; } return e; };
+  document.querySelectorAll('[data-orderbot-click]').forEach(e => e.removeAttribute('data-orderbot-click'));
+  for (const r of document.querySelectorAll(radios)) {
+    const box = (r.id && document.querySelector('label[for="' + r.id + '"]')) || r.closest('label') || rowOf(r);
+    const text = (r.innerText || '') + ' ' + (r.getAttribute('aria-label') || '') + ' ' + (box ? box.innerText || '' : '');
+    if (!re.test(text) || !(vis(r) || (box && vis(box)))) continue;
+    if (r.checked || r.getAttribute('aria-checked') === 'true') return 'checked';
+    (vis(r) ? r : box).setAttribute('data-orderbot-click', '1');
+    return 'marked';
+  }
+  return '';
+}"""
 CONFIRM_ADDRESS = ["button:text-is('Done')", "button:text-is('Confirm')", "button:text-is('Save')",
                    "button:text-is('Use this address')", "button:text-is('Apply')", "button:text-is('Select')"]
 KEEP_ENTERED = ["button:has-text('Use the address I entered')", "button:has-text('as entered')",
