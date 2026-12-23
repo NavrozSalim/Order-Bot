@@ -22,8 +22,8 @@ import re
 
 from core.attention import wait_for_human
 from core.browser import ROOT
-from .base import ChallengeError, VendorError, click_loc, find_required, first_visible, settle
-from .ebay_au import EbayAU, _where
+from .base import ChallengeError, VendorError, body_text, click_loc, find_required, first_visible, settle
+from .ebay_au import _MARK_IN_SEND_TO_JS, EbayAU, _where
 
 log = logging.getLogger("orderbot")
 
@@ -36,6 +36,11 @@ def payment_setting():
         return ""
     return str(data.get("ebay_us_payment", "") or "").strip().lower()
 
+
+CHECKOUT_LOAD_S = 40   # checkout is open, but its Ship to section may still be loading: how long to wait for Change
+CHANGE_ANYWHERE_S = 5  # until then only the Change of Ship to counts, not another section's that loaded first
+ADDRESS_LIST_S = 20    # after Change, how long "Add a new address" may take
+CHANGE_AGAIN_S = 8     # Change did nothing (the page was not ready for it): click it once more
 
 OFFER_CLICKS = 8   # clicks in offer windows per item, so a window that will not close cannot hold the bot forever
 
@@ -145,6 +150,47 @@ class EbayUS(EbayAU):
                 settle(page, 1000)
                 return True
         return False
+
+    def wait_for_checkout(self, page):
+        return super().wait_for_checkout(page) and self.wait_for_send_to(page)
+
+    def wait_for_send_to(self, page):
+        """Live 2026-12-23: checkout showed its headings before any button, and the bot looked for Change at once.
+        Waits for the Change button of Ship to; the address there is only read after that."""
+        for second in range(CHECKOUT_LOAD_S + 1):
+            if self._in_send_to(page, "Change", True) or (second >= CHANGE_ANYWHERE_S and self._in_send_to(page, "Change")):
+                if second:
+                    log.info("      Ship to loaded after %d s", second)
+                return True
+            if not second:
+                log.info("      checkout is open, Ship to is still loading: wait up to %d s", CHECKOUT_LOAD_S)
+            self.guard(page)
+            page.wait_for_timeout(1000)
+        try:
+            shows = re.sub(r"\s+", " ", body_text(page) or "").strip()[:200]
+        except Exception:
+            shows = ""
+        raise VendorError(f"eBay checkout opened but showed no 'Change' under Ship to within {CHECKOUT_LOAD_S} s; "
+                          f"not ordered; page shows: {shows or 'nothing'}; " + _where(page))
+
+    def _in_send_to(self, page, text, strict=False):
+        """Is that button there? (Nothing is clicked.)"""
+        try:
+            return bool(page.evaluate(_MARK_IN_SEND_TO_JS, [text, strict]))
+        except Exception:
+            return False   # the page is still changing
+
+    def _click_in_send_to(self, page, text, strict=False):
+        """As eBay AU, but the list of addresses gets time to open after Change."""
+        if text == "Add a new address":
+            for second in range(ADDRESS_LIST_S):
+                if self._in_send_to(page, text, strict):
+                    break
+                if second == CHANGE_AGAIN_S and self._in_send_to(page, "Change", True):
+                    log.info("      the list of addresses did not open: click Change again")
+                    super()._click_in_send_to(page, "Change", True)
+                page.wait_for_timeout(1000)
+        return super()._click_in_send_to(page, text, strict)
 
     def checkout_clue(self, page):
         parts = []

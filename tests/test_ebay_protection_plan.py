@@ -47,6 +47,8 @@ class Page:
             self.opens_at, self.pay_at = None, self.clock[0] + 10   # checkout takes its time
 
     def evaluate(self, js, *a):
+        if js == ebay_us._MARK_IN_SEND_TO_JS:
+            return self.url == PAY   # the open checkout has its Change button
         if js != ebay_us._MARK_OFFER_JS:
             return 0
         shown = self.opens_at is not None and self.clock[0] >= self.opens_at
