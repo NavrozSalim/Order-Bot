@@ -250,6 +250,24 @@ laptop awake and unlocked) and **<account> Reverb sign-in** (opens Reverb in tha
   logs are kept.
 - **New laptop for an account:** download a new setup file. The old laptop stops working at once.
 
+## One-click buying laptop (US)
+
+The laptop that buys the US orders of all stores, set up with one file. The AU laptop and laptops set up by hand
+(`run_agent.bat`) work as before.
+
+1. In the app, open a US store on the Orders page, click **Buying laptop**, then **Download setup**.
+2. On the laptop, double-click the file. It installs Python, the libraries and Chrome when they are missing.
+3. Type the last 4 digits of the card of each store, and the names on your own saved Amazon addresses.
+4. Sign in to each purchase account in the Chrome window that opens. It closes by itself.
+
+- Everything is in `%USERPROFILE%\SellerPilotOrderBot`: `app` (this repo), `python`, `start.bat`, `settings.bat`. Desktop
+  icons: **US order bot** (also starts with Windows) and **US order bot settings** (cards and sign-in again).
+- `agent.json` gets `"buy_laptop": true`. With it: a store without a card in `store_cards` buys nothing, every purchase
+  account has its own Chrome profile made from its name in the app (rename the account there: sign in again), only one
+  such bot runs, and the bot updates itself from `main` when it has no order in work.
+- Only one laptop may buy the US orders. Setup asks to close a `run_agent.bat` window, and never closes it itself.
+- Code: `setup/buyer.ps1` (windows), `setup/common.ps1` (shared with the fetch laptop's `setup.ps1`), `buyer_setup.py`.
+
 ## Auto Purchasing (web app Orders page)
 
 The laptop agent (`run_agent.bat`) now also takes two jobs from the Orders page of the web app:

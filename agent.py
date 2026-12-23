@@ -4,8 +4,10 @@ Uses the same bearer-token ingest contract as the other laptop runners (token sc
 It only calls run_us.py / run_au.py; the vendor checkout code is untouched.
 Config: agent.json (see agent.example.json) or env ORDERBOT_SERVER / ORDERBOT_TOKEN.
 """
+import hashlib
 import json
 import os
+import re
 import socket
 import subprocess
 import sys
@@ -31,6 +33,8 @@ UPDATE_CHECK_SECONDS = 1800   # agent.json "auto_update": look for a newer bot w
 EXIT_UPDATE = 75              # start.bat gets the new version and starts the bot again
 EXIT_ALREADY_RUNNING = 76     # start.bat closes
 ONE_BOT_PORT = 47613          # held while a fetch laptop's bot runs, so a second window does not start another
+BUY_BOT_PORT = 47614          # the same for a one-click buying laptop (agent.json "buy_laptop")
+BUSY_FILE = "work/busy.txt"    # one-click buying laptop: there while a job runs, so setup does not stop the bot in it
 LOG_DAYS = 14  # logs/agent-<date>.log: everything this window showed, kept two weeks
 EXIT_MEANING = {
     0: "finished",
@@ -120,6 +124,28 @@ def build_command(job, python, workdir):
     return cmd + ["--accounts-file", str(workdir / "accounts.json"), "--output-dir", str(workdir / "output")]
 
 
+def laptop_profile(account_name):
+    """The bot's own Chrome profile of a purchase account on a one-click buying laptop.
+
+    Made from the account's name, which is the only thing that is different for every account: two Amazon accounts
+    can both have the Chrome profile "Default" of two older laptops, and would share one sign-in here."""
+    safe = re.sub(r"[^A-Za-z0-9 _-]+", "-", account_name).strip() or "account"
+    return f"{safe[:60]}-{hashlib.sha256(account_name.encode()).hexdigest()[:6]}"
+
+
+def own_profiles(path):
+    """One-click buying laptop: every purchase account uses the profile that setup signed in to, not a folder, port
+    or Chrome of the laptop the account was first added for."""
+    data = json.loads(Path(path).read_text(encoding="utf-8-sig"))
+    for vendors in data.values():
+        for accounts in vendors.values():
+            for a in accounts:
+                a["chrome_profile"] = laptop_profile(a["name"])
+                for key in ("user_data_dir", "chrome_path", "profile_directory", "debug_port"):
+                    a.pop(key, None)
+    Path(path).write_text(json.dumps(data, indent=2), encoding="utf-8")
+
+
 def _default_fetcher(marketplace, dest_dir, root):
     if marketplace == "reverb":  # the account's own fetch laptop, signed in to its shop
         from core.reverb_portal import fetch_reverb_file
@@ -205,6 +231,8 @@ class Agent:
             params["regions"] = ",".join(self.cfg["regions"])
         if self.cfg.get("fetch_only"):  # shown in the web app's Fetch laptops window
             params.update(self.laptop_info())
+        elif self.cfg.get("buy_laptop"):  # shown in the web app's Buying laptop window
+            params.update(self.buyer_info())
         r = self.http.get(self.url("/api/v1/ingest/order-bot/next-job/"), headers=self.headers,
                           params=params, timeout=30)
         r.raise_for_status()
@@ -217,6 +245,12 @@ class Agent:
         info = {"version": current_version(self.root), "shop": saved_shop(self.root),
                 "profile": self.cfg.get("chrome_profile_name") or self.cfg.get("chrome_profile")}
         return {k: str(v) for k, v in info.items() if v}
+
+    def buyer_info(self):
+        """The bot version and the names of the stores that have a card here (never the digits)."""
+        from laptop_update import current_version
+        cards = self.cfg.get("store_cards") or {}
+        return {"version": current_version(self.root), "cards": ",".join(n for n, c in cards.items() if c)}
 
     def update_due(self):
         """True when the web app has a newer bot (one-click laptops, looked up every half hour while waiting)."""
@@ -344,6 +378,23 @@ class Agent:
         self._complete(job, 1, text, out)
         return 1
 
+    def refuse_without_card(self, job):
+        """One-click buying laptop: a store without its own card buys nothing (Amazon would pay with whichever card
+        is selected there). Returns the exit code, or None to go on."""
+        if not self.cfg.get("buy_laptop") or not (job.get("kind") == "purchase" or job.get("place")):
+            return None
+        from vendors.base import card_for_store
+        store = job.get("store_name") or ""
+        if card_for_store(store, self.root):
+            return None
+        text = (f"STOPPED: the buying laptop has no card for the store {store or '?'}. Nothing was bought. On that laptop, "
+                "double-click 'US order bot settings' on the desktop and type the last 4 digits of the store's card.")
+        self.say(f"  {text}")
+        out = self.root / "work" / job["job_id"] / "output"
+        out.mkdir(parents=True, exist_ok=True)
+        self._complete(job, 1, text, out)
+        return 1
+
     def run_job(self, job):
         refused = self.refuse_other_region(job)
         if refused is not None:
@@ -353,6 +404,9 @@ class Agent:
             return refused
         if job.get("kind") == "fetch_orders":
             return self.run_fetch(job)
+        refused = self.refuse_without_card(job)
+        if refused is not None:
+            return refused
         work = self.root / "work" / job["job_id"]
         out = work / "output"
         out.mkdir(parents=True, exist_ok=True)
@@ -363,6 +417,8 @@ class Agent:
         try:
             for kind, name in (("orders", "orders.xlsx"), ("mapping", "mapping.xlsx"), ("accounts", "accounts.json")):
                 self.download(job["files"][kind], work / name)
+            if self.cfg.get("buy_laptop"):
+                own_profiles(work / "accounts.json")
             cmd = build_command(job, self.cfg["python"], work)
             with open(stdout_path, "w", encoding="utf-8") as so:
                 # Unbuffered: each step reaches the file (and this window) as it happens.
@@ -427,6 +483,7 @@ class Agent:
         """Run one job; an agent error is shown and sent to the web app instead of closing the agent."""
         self.say("")
         self.say(self.start_line(job))
+        self.mark_busy(True)
         try:
             return self.run_job(job)
         except Exception as e:
@@ -439,9 +496,25 @@ class Agent:
             except Exception:
                 pass
             return 1
+        finally:
+            self.mark_busy(False)
+
+    def mark_busy(self, busy):
+        if not self.cfg.get("buy_laptop"):
+            return
+        path = self.root / BUSY_FILE
+        try:
+            if busy:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("working", encoding="utf-8")
+            else:
+                path.unlink(missing_ok=True)
+        except OSError:
+            pass
 
     def loop(self):
         self.prune_logs()
+        self.mark_busy(False)  # left behind when the laptop was switched off during a job
         if self.vpn.enabled:
             self.say(f"Connecting SoftEther VPN {self.vpn.account} (expect public IP {self.vpn.ip})...")
         ok, msg = self.vpn.connect()
@@ -500,7 +573,8 @@ def main():
     except SystemExit as e:
         print(f"AGENT DID NOT START: {e}")
         return 1
-    held = hold_one_bot() if agent.cfg.get("fetch_only") else True
+    port = ONE_BOT_PORT if agent.cfg.get("fetch_only") else BUY_BOT_PORT if agent.cfg.get("buy_laptop") else 0
+    held = hold_one_bot(port) if port else True
     if held is None:
         print("The bot is already running on this laptop in another window. This one closes.")
         return EXIT_ALREADY_RUNNING

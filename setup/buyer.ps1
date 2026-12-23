@@ -1,0 +1,163 @@
+# One-click setup of the US buying laptop. Started by the setup file downloaded from the app (Orders, Buying laptop),
+# which has already put the bot in %USERPROFILE%\SellerPilotOrderBot\app. The desktop icon "US order bot settings"
+# runs it again: to change a card, to sign in again, or after a store was added.
+# Running it again is safe: it keeps what is already there and carries on.
+$title = 'US buying laptop setup'
+$steps = 7
+. (Join-Path $PSScriptRoot 'common.ps1')
+
+function Wait-OtherBot {
+    # The order bot set up by hand on this laptop (run_agent.bat) would take the same orders. A person closes it.
+    while ($true) {
+        $other = @(Get-CimInstance Win32_Process -Filter "Name='cmd.exe'" |
+            Where-Object { $_.CommandLine -and $_.CommandLine -like '*run_agent.bat*' })
+        if ($other.Count -eq 0) { return }
+        $answer = Show-Message ("The old order bot is still running on this laptop (the window 'Order bot agent').`n`n" +
+            "Wait until it has no order in work, close that window, then click Retry. Only one order bot may buy here.") 'RetryCancel' 'Warning'
+        if ($answer -ne 'Retry') { throw 'Setup stopped: the old order bot is still running.' }
+    }
+}
+
+function Wait-Order {
+    # Run again from the settings icon: the bot is stopped below, never in the middle of an order.
+    $busy = Join-Path $app 'work\busy.txt'
+    while ((Test-Path -LiteralPath $busy) -and @(Get-BotPython).Count) {
+        $answer = Show-Message ("The order bot is working on an order right now.`n`nWait until it is done, then click Retry.") 'RetryCancel' 'Warning'
+        if ($answer -ne 'Retry') { throw 'Nothing was changed: the bot is working on an order.' }
+    }
+}
+
+function New-SettingsForm($info) {
+    # One box per store for its card, and the address names that stay untouched. Tag: the boxes, for Read-SettingsForm.
+    $form = New-Object System.Windows.Forms.Form -Property @{
+        Text = $title; ClientSize = '520,520'; StartPosition = 'CenterScreen'; TopMost = $true
+        FormBorderStyle = 'FixedDialog'; MaximizeBox = $false; MinimizeBox = $false
+        Font = (New-Object System.Drawing.Font 'Segoe UI', 10)
+    }
+    $label = New-Object System.Windows.Forms.Label -Property @{
+        Text = "Which saved card pays for each store? Type only the last 4 digits.`n" +
+            "The card itself must already be saved in the Amazon and eBay account.`n" +
+            "A store with an empty box is not bought on this laptop."
+        Location = '16,12'; Size = '488,66'
+    }
+    $rows = New-Object System.Windows.Forms.Panel -Property @{ Location = '16,84'; Size = '488,250'; AutoScroll = $true; BorderStyle = 'FixedSingle' }
+    $boxes = @()
+    $y = 10
+    foreach ($store in $info.stores) {
+        $rows.Controls.Add((New-Object System.Windows.Forms.Label -Property @{ Text = $store.name; Location = "12,$($y + 3)"; Size = '300,24'; UseMnemonic = $false }))
+        $box = New-Object System.Windows.Forms.TextBox -Property @{ Text = $store.card; Location = "330,$y"; Size = '90,26'; MaxLength = 4; Tag = $store.name }
+        $rows.Controls.Add($box)
+        $boxes += $box
+        $y += 34
+    }
+    $keepLabel = New-Object System.Windows.Forms.Label -Property @{
+        Text = "Names on your own saved Amazon addresses, with a comma between them. The bot never changes those. " +
+            "For other orders it reuses the last customer's address. Empty: it adds a new address for every order."
+        Location = '16,344'; Size = '488,64'
+    }
+    $keep = New-Object System.Windows.Forms.TextBox -Property @{ Text = $info.keep_addresses; Location = '16,412'; Size = '488,26' }
+    $wrong = New-Object System.Windows.Forms.Label -Property @{ Location = '16,446'; Size = '488,22'; ForeColor = 'Firebrick' }
+    $save = New-Object System.Windows.Forms.Button -Property @{ Text = 'Save'; Location = '354,474'; Size = '150,32' }
+    $save.Add_Click({
+        $bad = @($boxes | Where-Object { $_.Text.Trim() -and $_.Text.Trim() -notmatch '^[0-9]{4}$' })
+        if ($bad.Count) { $wrong.Text = "$($bad[0].Tag): type the last 4 digits of the card."; $bad[0].Focus() } else { $form.DialogResult = 'OK' }
+    }.GetNewClosure())
+    $form.Controls.AddRange(@($label, $rows, $keepLabel, $keep, $wrong, $save))
+    $form.AcceptButton = $save
+    $form.Tag = @{ Boxes = $boxes; Keep = $keep; Save = $save; Wrong = $wrong }
+    return $form
+}
+
+function Read-SettingsForm($form) {
+    $cards = @($form.Tag.Boxes | ForEach-Object { @{ name = $_.Tag; card = $_.Text.Trim() } })
+    return ConvertTo-Json -Depth 4 @{ cards = $cards; keep_addresses = $form.Tag.Keep.Text }
+}
+
+function Set-Cards($info) {
+    $form = New-SettingsForm $info
+    try {
+        if ($form.ShowDialog() -ne 'OK') { throw 'The cards were not saved.' }
+        $json = Read-SettingsForm $form
+    } finally { $form.Dispose() }
+    $file = Join-Path $root 'settings.new.json'
+    [System.IO.File]::WriteAllText($file, $json, (New-Object System.Text.UTF8Encoding $false))
+    & $python buyer_setup.py save $file | Out-Host
+    if ($LASTEXITCODE -ne 0) { throw 'The cards could not be saved.' }
+}
+
+function Add-Shortcuts {
+    $start = Join-Path $root 'start.bat'
+    $settings = Join-Path $root 'settings.bat'
+    Set-StartFile $start 'US order bot' 'It buys the US orders you process in the app.'
+    Set-BatchFile $settings @"
+@echo off
+title US order bot settings
+set "SPH_ROOT=%~dp0"
+powershell -NoProfile -ExecutionPolicy Bypass -STA -File "%~dp0app\setup\buyer.ps1"
+if errorlevel 1 pause
+"@
+    $desktop = [Environment]::GetFolderPath('Desktop')
+    New-Shortcut $desktop 'US order bot' $start
+    New-Shortcut $desktop 'US order bot settings' $settings
+    New-Shortcut ([Environment]::GetFolderPath('Startup')) 'US order bot' $start
+    return $start
+}
+
+# Dot-sourced (". buyer.ps1"): the functions only.
+if ($MyInvocation.InvocationName -eq '.') { return }
+
+try {
+    if (-not $root -or -not (Test-Path -LiteralPath (Join-Path $app 'agent.py'))) {
+        throw 'Start setup with the file you downloaded from the app (Orders, Buying laptop).'
+    }
+    $root = [System.IO.Path]::GetFullPath($root).TrimEnd('\')
+    $app = Join-Path $root 'app'
+    $python = Join-Path $root 'python\python.exe'
+    Set-Location -LiteralPath $app
+    Wait-OtherBot
+    Wait-Order
+    Stop-OldBot
+    Write-Step 1 'Python'
+    Install-Python
+    Write-Step 2 'Libraries (this can take a few minutes)'
+    Install-Libraries
+    Write-Step 3 'Chrome'
+    Install-Chrome
+    Write-Step 4 'Stores and purchase accounts from the app'
+    & $python buyer_setup.py configure | Out-Host
+    if ($LASTEXITCODE -ne 0) { throw 'The settings could not be saved.' }
+    $text = & $python buyer_setup.py info | Out-String
+    if ($LASTEXITCODE -ne 0) { throw 'The stores could not be read from the app. The reason is shown above.' }
+    $info = $text | ConvertFrom-Json
+    if (@($info.stores).Count -eq 0) { throw 'The app has no US store with an Auto buying vendor yet. Add one in Store Settings, Auto Purchasing.' }
+    Write-Step 5 'The card of each store'
+    Set-Cards $info
+    $start = Add-Shortcuts
+    Write-Step 6 'Sign in to the purchase accounts'
+    $list = (@($info.accounts) | ForEach-Object { "-  $($_.shop): $($_.name)$(if ($_.email) { " ($($_.email))" })" }) -join "`n"
+    [void](Show-Message ("Chrome now opens for each purchase account, one after the other:`n`n$list`n`n" +
+        "Sign in to the shop in that window. Chrome closes by itself when it is signed in.`n`n" +
+        "This is the bot's own Chrome, so sign in here even when your normal Chrome is signed in already."))
+    # -u: its messages show at once. Python keeps them until the end when they go through a pipe.
+    & $python -u buyer_setup.py sign-in | Out-Host
+    $result = $LASTEXITCODE
+    Write-Step 7 'Start the bot'
+    Start-Process -FilePath $start -WorkingDirectory $root
+    if ($result -eq 0) {
+        [void](Show-Message ("This laptop is ready to buy US orders.`n`n" +
+            "The bot starts by itself with Windows. Keep its window open, and do not let the laptop sleep or lock.`n`n" +
+            "It buys the orders you process in the app, and those of the scheduled ordering times you set there. " +
+            "Process one order first and check it in the purchase account."))
+    } else {
+        [void](Show-Message ("The bot is installed and running, but not every purchase account is signed in.`n`n" +
+            "The black window says which one. Double-click 'US order bot settings' on the desktop to sign in.") 'OK' 'Warning')
+        Write-Host ''
+        Write-Host '  Not every purchase account is signed in. See above.' -ForegroundColor Yellow
+        exit 1
+    }
+    exit 0
+} catch {
+    Write-Host ''
+    Write-Host "  $($_.Exception.Message)" -ForegroundColor Red
+    exit 1
+}

@@ -64,7 +64,7 @@ def _norm_store(name):
     return re.sub(r"\s+", " ", str(name or "")).strip().lower()
 
 
-def card_for_store(store_name):
+def card_for_store(store_name, root=None):
     """Last 4 digits of the card agent.json "store_cards" sets for this store, or ""."""
     import json
 
@@ -74,7 +74,7 @@ def card_for_store(store_name):
     if not want:
         return ""
     try:
-        cards = json.loads((ROOT / "agent.json").read_text(encoding="utf-8-sig")).get("store_cards") or {}
+        cards = json.loads(((root or ROOT) / "agent.json").read_text(encoding="utf-8-sig")).get("store_cards") or {}
     except Exception:
         return ""
     for name, card in (cards.items() if isinstance(cards, dict) else []):
