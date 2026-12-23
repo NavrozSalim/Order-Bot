@@ -15,6 +15,7 @@ from core import reverb_portal as reverb
 from core.browser import ROOT
 
 SIGN_IN_MINUTES = 30
+NO_EXPORT = 2       # exit code of "sign-in": Reverb is open, but the bot does not find its Export button
 
 
 def read_config(root=ROOT):
@@ -77,7 +78,8 @@ def use_profile(folder, root=ROOT, src=None):
 
 
 def sign_in(root=ROOT, chrome=reverb.reverb_chrome, say=print, minutes=SIGN_IN_MINUTES):
-    """Open Reverb's orders page in the normal Chrome and wait until the person is signed in. 0 when it is."""
+    """Open Reverb's orders page in the normal Chrome and wait until the person is signed in. 0 when it is,
+    NO_EXPORT when the page is open but the bot cannot work with it."""
     cfg = reverb.laptop_config(root)
     account = cfg.get("account") or "this account"
     say(f"Reverb opens now in Chrome, profile {cfg.get('chrome_profile_name') or cfg.get('chrome_profile') or '?'}. "
@@ -106,9 +108,15 @@ def sign_in(root=ROOT, chrome=reverb.reverb_chrome, say=print, minutes=SIGN_IN_M
                     reverb.save_shop(shop, root)
                 say(f"  Signed in to Reverb{f' as the shop {shop}' if shop else ''}. This Reverb window closes now.")
                 return 0
-            elif reverb.past_the_problem(view):  # signed in, but Reverb went to another page
+            elif state == "loading" or reverb.past_the_problem(view):  # still building, or Reverb went to another page
                 idle += 1
+                if idle == 45:
+                    reverb.show_buttons(view)
+                    say(f"  Reverb is open ({view.url.split('?')[0] or 'no address'}), but the bot does not find its "
+                        "Export button.")
+                    return NO_EXPORT
                 if idle % 15 == 0:
+                    say("  The bot does not see the Export button yet. It opens the page again.")
                     page.open(reverb.ORDERS_URL)
         say(f"  Reverb was not signed in within {minutes} minutes.")
     except reverb.PortalError as e:

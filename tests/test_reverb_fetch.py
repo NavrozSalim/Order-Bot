@@ -112,6 +112,15 @@ def test_export_orders_download(laptop):
     assert rp.saved_shop(laptop) == "wms-music"  # the first fetch remembers the shop, not the buyer's below
 
 
+def test_export_button_with_a_longer_name():
+    def found(*names):
+        node = rp.export_button(View(nodes=tuple(Node("button", n) for n in names)))
+        return node and node.name
+    assert found("Exported files", "Download Export", "Export orders") == "Export orders"
+    assert found("Export all", "Export") == "Export"
+    assert found("Download Export") is None
+
+
 def test_payments_and_refunds_ticked_is_changed_to_orders(laptop):
     page = Page(orders_ticked=False)
     fetch(laptop, page)
@@ -188,7 +197,7 @@ def test_a_slow_page_is_opened_once_more(laptop):
 def test_no_export_button_and_no_download(laptop, capsys):
     with pytest.raises(PortalError, match="Export button was not found"):
         fetch(laptop, Page(no_export=True))
-    assert "buttons on the page" in capsys.readouterr().out
+    assert "Buttons: none" in capsys.readouterr().out
     with pytest.raises(PortalError, match="No Reverb orders file came"):
         fetch(laptop, Page(download=None))
 

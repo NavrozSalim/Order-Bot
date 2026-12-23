@@ -28,6 +28,7 @@ PLEASE_WAIT_TRIES = 2
 SHOP_FILE = "shop.json"
 
 EXPORT = re.compile(r"^\s*Export\s*$", re.I)
+EXPORT_MORE = re.compile(r"^\s*Export\b", re.I)  # a longer name, such as "Export orders"
 ORDERS = re.compile(r"^\s*Orders\b", re.I)
 DOWNLOAD = re.compile(r"^\s*Download Export\s*$", re.I)
 BUTTONS = ("button", "link", "menuitem", "text")
@@ -93,7 +94,7 @@ def past_the_problem(view):
 
 
 def export_button(view):
-    return view.find(EXPORT, *BUTTONS)
+    return view.find(EXPORT, *BUTTONS) or view.find(EXPORT_MORE, "button", "menuitem")
 
 
 def download_button(view):
@@ -111,10 +112,10 @@ def _wait_for(page, find, seconds):
     return None, view
 
 
-def _show_buttons(view):
+def show_buttons(view):
     """The names of the page's buttons on the bot's window, to see what Reverb changed. No links: they name buyers."""
     names = list(dict.fromkeys(n.name[:40] for n in view.nodes if n.kind in ("button", "radio", "menuitem") and n.name))
-    print(f"[reverb] buttons on the page: {', '.join(names[:40]) or 'none'}", flush=True)
+    print(f"[reverb] {len(view.nodes)} things read on the page. Buttons: {', '.join(names[:40]) or 'none'}", flush=True)
 
 
 def open_orders_page(page):
@@ -128,7 +129,7 @@ def open_orders_page(page):
             return button, view
         if state in ("open", "loading"):
             if reloads:
-                _show_buttons(view)
+                show_buttons(view)
                 raise PortalError("The Export button was not found on the Reverb orders page. "
                                   f"The page shown was {view.url.split('?')[0] or 'empty'}.")
             reloads += 1
@@ -196,7 +197,7 @@ def download_export(page, export, dest_dir):
             break
         export = export_button(view) or export
     if button is None:
-        _show_buttons(view)
+        show_buttons(view)
         raise PortalError("'Download Export' did not show after clicking Export on Reverb. Nothing was fetched.")
     button = download_button(choose_orders(page, view)) or button
     before = page.files()

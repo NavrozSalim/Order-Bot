@@ -209,13 +209,20 @@ try {
     Set-BotProfile
     $start = Add-Shortcuts
     Write-Step 6 'Reverb sign-in (Reverb opens in your Chrome for a moment)'
-    & $python laptop_setup.py sign-in | Out-Host
-    $signedIn = $LASTEXITCODE -eq 0
+    # -u: its messages show at once. Python keeps them until the end when they go through a pipe.
+    & $python -u laptop_setup.py sign-in | Out-Host
+    $result = $LASTEXITCODE
     Start-Process -FilePath $start -WorkingDirectory $root
-    if ($signedIn) {
+    if ($result -eq 0) {
         [void](Show-Message ("This laptop is ready to fetch $account orders.`n`n" +
             "The bot starts by itself with Windows. Keep its window open, and do not let the laptop sleep or lock.`n`n" +
             "In the app, open the $account store on the Orders page and click Fetch."))
+    } elseif ($result -eq 2) {
+        [void](Show-Message ("The bot is installed and Reverb is open, but the bot does not find the Export button.`n`n" +
+            'Send a photo of the black setup window: it lists what the bot sees.') 'OK' 'Warning')
+        Write-Host ''
+        Write-Host '  Send a photo of this window.' -ForegroundColor Yellow
+        exit 1
     } else {
         [void](Show-Message ("The bot is installed, but Reverb is not signed in yet.`n`n" +
             "Double-click '$account Reverb sign-in' on the desktop, sign in, then click Fetch in the app.") 'OK' 'Warning')
