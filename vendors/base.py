@@ -44,6 +44,12 @@ CHALLENGES = [
     # at the laptop does, like a captcha.
     ("check", ["click the button below to continue shopping"]),
 ]
+# Amazon US sends a visitor it wants to check to one of these addresses, whatever the page then says.
+CHECK_URL_RE = re.compile(r"^https?://(?:www\.)?amazon\.com/(?:checkpoint/|errors/validatecaptcha)", re.I)
+# What such a page is about: its title and headings (its many menu links say nothing).
+_HEADINGS_JS = r"""() => [document.title, ...[...document.querySelectorAll('h1, h2, h3, h4, form button, form [role=button]')]
+  .filter(e => e.getBoundingClientRect().height > 0).slice(0, 8).map(e => e.innerText)]
+  .map(t => (t || '').replace(/\s+/g, ' ').trim()).filter(Boolean).join(' | ').slice(0, 300)"""
 LOGIN_URL_PARTS = ["/ap/signin", "signin.ebay", "/signin", "/sign-in", "/login", "/account/login"]
 # A captcha drawn in a frame (hCaptcha, reCAPTCHA, Arkose ...) and big enough to see: the invisible reCAPTCHA badge
 # and tiny tracking frames do not count.
@@ -599,6 +605,8 @@ class Vendor:
         for kind, pats in CHALLENGES:
             if any(p in text for p in pats):
                 return kind
+        if CHECK_URL_RE.search(getattr(page, "url", "") or ""):
+            return "check"
         try:
             if page.evaluate(_CAPTCHA_FRAME_JS):
                 return "captcha"
@@ -697,9 +705,14 @@ class Vendor:
                 self._after_sign_in(page)
                 return
         what = {"captcha": "Captcha", "2fa": "2-step verification code", "sign-in": "Sign-in needed",
-                "check": "Check page (click 'Continue shopping' in the window)",
+                "check": "Check page (do what it asks in the window, e.g. click 'Continue shopping')",
                 "blocked": "The shop blocked the page (its error page, not a sign-in problem)"}.get(kind, kind)
         vendor = self.name.replace("_", " ").upper()
+        if kind == "check":
+            try:
+                log.info("      check page %s: %s", (page.url or "").split("?")[0], page.evaluate(_HEADINGS_JS) or "-")
+            except Exception:
+                pass
         if wait_for_human(page, f"{what} on {vendor} ({self.account.chrome_profile} profile)",
                           lambda: self.blocked(page) is not None):
             settle(page, 2000)

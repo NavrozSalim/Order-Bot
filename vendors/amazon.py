@@ -68,18 +68,16 @@ class Amazon(Vendor):
         """Empty the cart, then check Amazon's own cart count (top of the page) is 0. A cart Amazon draws
         differently (no Delete button the bot knows) is not taken for empty: the order stops instead."""
         super().clear_cart(page)
+        if self.challenge(page):   # a check page came instead of the cart: not an empty cart
+            self.guard(page)
+            super().clear_cart(page)
         count = _cart_count(page)
         if count:
             raise VendorError(f"Amazon's cart still holds {count} item(s) after emptying it; nothing added or bought "
                               "(empty the purchase account's cart by hand)")
 
     def fill_shipping(self, page, line):
-        goto(page, self.cart_url)
-        settle(page)
-        self.guard(page)
-        self.check_item_count(page, line, "cart")
-        click_required(page, PROCEED_TO_CHECKOUT, "Proceed to checkout")
-        self.guard(page)
+        self.cart_to_checkout(page, line)
         self._ship_name = line.ship_name
         self._edit_tried = False
         self.edited_address = ""
@@ -135,6 +133,31 @@ class Amazon(Vendor):
         self.confirm_address_shown(page, line)
         self.check_item_count(page, line, "review page")
         self.pay_with_store_card(page, line)
+
+    def cart_to_checkout(self, page, line):
+        """Open the cart and click Proceed to checkout. Amazon can send the visitor to a check page (captcha, "Continue
+        shopping") before or after that click: a person answers it (guard waits), then the cart is opened again unless
+        Amazon went on to the checkout itself. Nothing is ordered up to here, so starting over is safe."""
+        for _ in range(CHECKS_PER_CHECKOUT):
+            goto(page, self.cart_url)
+            settle(page)
+            self.human_waited = False
+            self.guard(page)
+            if self.human_waited and not in_checkout(page):
+                continue   # the page after the check is not always the cart
+            if not in_checkout(page):
+                self.check_item_count(page, line, "cart")
+                try:
+                    click_required(page, PROCEED_TO_CHECKOUT, "Proceed to checkout")
+                except VendorError:
+                    if not self.challenge(page):
+                        raise
+                self.human_waited = False
+                self.guard(page)
+                if self.human_waited and not in_checkout(page):
+                    continue
+            return
+        raise VendorError(f"Amazon showed a check page {CHECKS_PER_CHECKOUT} times on the way to checkout; not ordered")
 
     @staticmethod
     def check_item_count(page, line, where):
@@ -322,11 +345,7 @@ class Amazon(Vendor):
             log.warning("Amazon checkout error page (%s); trying again (%d of %d)", page.url, tries,
                         CHECKOUT_ERROR_RETRIES)
             page.wait_for_timeout(CHECKOUT_ERROR_WAIT_MS)
-            goto(page, self.cart_url)
-            settle(page)
-            self.guard(page)
-            click_required(page, PROCEED_TO_CHECKOUT, "Proceed to checkout")
-            self.guard(page)
+            self.cart_to_checkout(page, line)
             self.address_to_review(page, line)
 
     def before_you_go(self, page):
@@ -742,6 +761,13 @@ PROCEED_TO_CHECKOUT = ["input[name='proceedToRetailCheckout']", "#sc-buy-box-ptc
 CHECKOUT_ERROR_RE = re.compile(r"/gp/buy/[^?#]*error", re.I)
 CHECKOUT_ERROR_RETRIES = 2
 CHECKOUT_ERROR_WAIT_MS = 5000
+
+
+CHECKS_PER_CHECKOUT = 4   # check pages a person may answer on the way from the cart to checkout
+
+
+def in_checkout(page):
+    return bool(re.search(r"^https?://[^/]+/(?:checkout|gp/buy)/", page.url or "", re.I))
 
 
 def on_checkout_error(page):
