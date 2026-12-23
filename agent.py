@@ -477,7 +477,9 @@ class Agent:
         if kind == "fetch_orders":
             return f"fetch {job['job_id']}: {job['marketplace']} orders file for {job.get('store_name', '')}"
         what = {"lookup_order": "RECHECK ORDER ID", "read_product": "READ PRODUCT PAGES"}.get(kind) or ("PLACE ORDER" if job.get("place") else "dry run")
-        return f"{kind} {job['job_id']}: {job['marketplace']} / {job['account']} ({what})"
+        from laptop_update import current_version
+        version = current_version(self.root)[:7]   # one-click laptops: which version a failed order ran with
+        return f"{kind} {job['job_id']}: {job['marketplace']} / {job['account']} ({what})" + (f", bot version {version}" if version else "")
 
     def run_one(self, job):
         """Run one job; an agent error is shown and sent to the web app instead of closing the agent."""

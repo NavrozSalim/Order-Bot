@@ -247,6 +247,14 @@ def test_every_account_name_gets_its_own_folder():
     assert all(re.fullmatch(r"[A-Za-z0-9 _-]{1,70}", f) for f in folders)
 
 
+def test_the_window_shows_which_version_an_order_ran_with(tmp_path):
+    from laptop_update import VERSION_FILE
+    agent, _ = buyer(tmp_path, Files())
+    assert "version" not in agent.start_line(BUY)     # a laptop updated with git pull has no version file
+    (tmp_path / VERSION_FILE).write_text("6cb5bc6f00d1234\n")
+    assert agent.start_line(BUY).endswith("(PLACE ORDER), bot version 6cb5bc6")
+
+
 def test_busy_only_while_a_job_runs(tmp_path):
     agent, _ = buyer(tmp_path, Files())
     seen = []

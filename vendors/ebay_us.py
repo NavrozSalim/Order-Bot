@@ -39,41 +39,76 @@ def payment_setting():
 
 OFFER_CLICKS = 8   # clicks in offer windows per item, so a window that will not close cannot hold the bot forever
 
-# The protection plan window: marks what to click next and returns its name: a "No, thanks" that is not chosen yet, then
-# Proceed; or, in a window without choices, its own "No thanks" button. '' = no such window (or it is still loading).
-_MARK_OFFER_JS = r"""() => {
+# Shared by the two scripts below: the page with every open shadow root in it (querySelectorAll does not look inside
+# those), and an element's visible text.
+_DEEP_JS = r"""
+  const roots = [document];
+  for (let i = 0; i < roots.length; i++)
+    for (const e of roots[i].querySelectorAll('*')) if (e.shadowRoot) roots.push(e.shadowRoot);
+  const all = sel => roots.flatMap(r => [...r.querySelectorAll(sel)]);
   const vis = e => { const r = e.getBoundingClientRect(), s = getComputedStyle(e);
     return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none'; };
-  const text = e => ((e.innerText || e.value || '') + '').replace(/\s+/g, ' ').trim();
-  const radios = 'input[type=radio], [role=radio]', buttons = 'button, a, [role=button], input[type=submit]';
-  const offer = /protection plan|protect your (purchase|item)/i, no = /^no,? ?thanks?\b/i;
+  const clean = t => ((t || '') + '').replace(/\s+/g, ' ').trim();
+  const text = e => e instanceof ShadowRoot ? clean([...e.children].map(c => c.innerText || '').join(' ')) : clean(e.innerText || e.value);
+  const buttons = 'button, a, [role=button], input[type=submit], input[type=button]';
+"""
+# The protection plan window: marks what to click next and returns its name: a "No, thanks" that is not chosen yet, then
+# Proceed; or, in a window without choices, its own "No thanks" button. '' = no such window (or it is still loading).
+_MARK_OFFER_JS = "() => {" + _DEEP_JS + r"""
+  const radios = 'input[type=radio], [role=radio]';
+  const offer = /protection plan|protect your (purchase|item)|additional service|allstate/i, no = /^no,? ?thanks?\b/i;
   const on = r => r.checked || r.getAttribute('aria-checked') === 'true';
-  const boxOf = r => { let e = document.querySelector('label[for="' + r.id + '"]') || r.closest('label');
+  const boxOf = r => { let e = (r.id && r.getRootNode().querySelector('label[for="' + CSS.escape(r.id) + '"]')) || r.closest('label');
     if (e) return e; e = r; for (let i = 0; i < 6 && e.parentElement; i++) {
       if (e.parentElement.querySelectorAll(radios).length > 1) break; e = e.parentElement; } return e; };
   const usable = b => vis(b) && !b.disabled && b.getAttribute('aria-disabled') !== 'true';
   const mark = (e, name) => { e.setAttribute('data-orderbot-click', '1'); return name; };
-  document.querySelectorAll('[data-orderbot-click]').forEach(e => e.removeAttribute('data-orderbot-click'));
+  all('[data-orderbot-click]').forEach(e => e.removeAttribute('data-orderbot-click'));
   const isNo = r => no.test(text(boxOf(r)) || r.getAttribute('aria-label') || '') && (vis(r) || vis(boxOf(r)));
-  for (const first of [...document.querySelectorAll(radios)].filter(isNo)) {
+  // in the whole item page (no window around both) only the word Proceed counts: Continue can be anything there
+  const goOf = win => [...win.querySelectorAll(buttons)].find(b => vis(b)
+    && (win === document.body && window === window.top ? /^proceed( to checkout)?$/i : /^(proceed|continue)( to checkout)?$/i).test(text(b)));
+  for (const first of all(radios).filter(isNo)) {
     let win = first, go = null;    // the window: the parents up to the one that also holds Proceed
-    for (let i = 0; i < 20 && !go && win.parentElement && win.parentElement !== document.body; i++) {
-      win = win.parentElement;
-      go = [...win.querySelectorAll(buttons)].find(b => vis(b) && /^(proceed|continue)( to checkout)?$/i.test(text(b)));
+    for (let i = 0; i < 30 && !go; i++) {
+      const up = win.parentElement || (win.parentNode instanceof ShadowRoot ? win.parentNode : null);
+      if (!up || up === document.documentElement) break;
+      win = up;
+      go = goOf(win);
     }
     if (!go || !offer.test(text(win))) continue;
-    const all = [...win.querySelectorAll(radios)], nos = all.filter(isNo), open = nos.find(r => !on(r));
+    const mine = [...win.querySelectorAll(radios)], nos = mine.filter(isNo), open = nos.find(r => !on(r));
     if (open) return mark(vis(open) ? open : boxOf(open), 'No, thanks');
-    if (all.some(r => on(r) && !isNo(r) && offer.test(text(boxOf(r))))) return '';   // a plan is still chosen
+    if (mine.some(r => on(r) && !isNo(r) && offer.test(text(boxOf(r))))) return '';   // a plan is still chosen
     return usable(go) ? mark(go, text(go)) : '';
   }
-  for (const win of [...document.querySelectorAll('[role=dialog], [aria-modal=true], dialog[open], .lightbox-dialog')].filter(vis)) {
+  for (const win of all('[role=dialog], [aria-modal=true], dialog[open], .lightbox-dialog').filter(vis)) {
     if (!offer.test(text(win)) || win.querySelector(radios)) continue;
     const b = [...win.querySelectorAll(buttons)].find(b => usable(b) && /^no,? ?thanks?$/i.test(text(b)));
     if (b) return mark(b, 'No thanks');
   }
   return '';
 }"""
+# For the error message when checkout did not open: where a visible Proceed / No thanks is, as "button.btn < div.x < ...".
+_OFFER_CLUE_JS = "() => {" + _DEEP_JS + r"""
+  const name = e => e.tagName.toLowerCase() + (e.id ? '#' + e.id : '') + [...e.classList].slice(0, 2).map(c => '.' + c).join('');
+  return all(buttons + ', label, [role=radio]').filter(e => vis(e) && /^(proceed|no,? ?thanks?)\b/i.test(text(e))).slice(0, 3)
+    .map(e => { const path = []; for (let p = e; p && path.length < 5; p = p.parentElement) path.push(name(p));
+      return text(e).slice(0, 25) + ' [' + path.join(' < ') + (e.getRootNode() === document ? '' : ' in a shadow root') + ']'; }).join('; ');
+}"""
+
+
+def _shown_frames(page):
+    """The page itself, then every frame in it that can be seen."""
+    frames = list(getattr(page, "frames", None) or [page])
+    out = frames[:1]
+    for frame in frames[1:]:
+        try:
+            if frame.frame_element().is_visible():
+                out.append(frame)
+        except Exception:
+            continue
+    return out
 
 
 class EbayUS(EbayAU):
@@ -98,17 +133,30 @@ class EbayUS(EbayAU):
         then Proceed. Proceed is only clicked while "No, thanks" is the choice, so no plan is ever added."""
         if self.offer_clicks >= OFFER_CLICKS:
             return False
-        try:
-            found = page.evaluate(_MARK_OFFER_JS) or ""
-        except Exception:
-            return False
-        if not found:
-            return False
-        self.offer_clicks += 1
-        log.info("      eBay offers a protection plan: click %s", found)
-        click_loc(page, page.locator("[data-orderbot-click]").first)
-        settle(page, 1000)
-        return True
+        for frame in _shown_frames(page):   # eBay may draw the window in a frame of its own
+            try:
+                found = frame.evaluate(_MARK_OFFER_JS) or ""
+            except Exception:
+                continue   # the frame is loading or gone
+            if found:
+                self.offer_clicks += 1
+                log.info("      eBay offers a protection plan: click %s", found)
+                click_loc(page, frame.locator("[data-orderbot-click]").first)
+                settle(page, 1000)
+                return True
+        return False
+
+    def checkout_clue(self, page):
+        parts = []
+        for frame in _shown_frames(page):
+            try:
+                seen = frame.evaluate(_OFFER_CLUE_JS) or ""
+            except Exception:
+                continue
+            if seen:
+                where = (getattr(frame, "url", "") or "").split("?")[0]
+                parts.append(f"{seen} on {where}"[:300])
+        return "; offer window: " + " | ".join(parts) if parts else ""
 
     def submit_order(self, page):
         digits = self.store_card()      # the store's own card comes first

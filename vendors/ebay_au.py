@@ -80,7 +80,7 @@ class EbayAU(Ebay):
         if not self.wait_for_checkout(page):
             again = " (Buy It Now was clicked twice)" if getattr(self, "bin_clicked_again", False) else ""
             raise VendorError(f"eBay checkout did not open within {CHECKOUT_WAIT_MS // 1000} s of Buy It Now{again}; "
-                              "nothing bought; " + _where(page) + _open_panel(page))
+                              "nothing bought" + self.checkout_clue(page) + "; " + _where(page) + _open_panel(page))
         self.guard(page)
         if self.send_to_is_customer(page, line):
             log.info("      Send to already shows the customer's address")
@@ -130,6 +130,10 @@ class EbayAU(Ebay):
         """An offer window eBay puts between Buy It Now and checkout (eBay US: protection plans). True when a button in
         it was clicked. Nothing to answer on eBay AU."""
         return False
+
+    def checkout_clue(self, page):
+        """What kept checkout from opening, for the error message ('' when nothing is known)."""
+        return ""
 
     def wait_for_customer_send_to(self, page, line):
         """After the address is added eBay may leave Send to on "Select a delivery address": open the list with

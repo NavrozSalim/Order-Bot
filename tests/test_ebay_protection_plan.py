@@ -101,3 +101,55 @@ def test_an_offer_that_will_not_close_ends(monkeypatch):
 def test_ebay_au_does_not_answer_offers(monkeypatch):
     ok, page = wait(monkeypatch, cls=ebay_au.EbayAU, stuck=True)
     assert not ok and "Proceed" not in page.clicks
+
+
+# ---------------------------------------------------------------- eBay may draw the window in a frame of its own
+
+class Frame:
+    """A frame of the item page. ``shown``: False = loaded but not visible."""
+
+    def __init__(self, page, shown=True, broken=False):
+        self.page, self.shown, self.broken, self.url = page, shown, broken, "https://www.ebay.com/vas/offer?x=1"
+
+    def frame_element(self):
+        return self
+
+    def is_visible(self):
+        return self.shown
+
+    def evaluate(self, js, *a):
+        if self.broken:
+            raise RuntimeError("Frame was detached")
+        if js == ebay_us._OFFER_CLUE_JS:
+            return "Proceed [button.btn < div.foot]"
+        return Page.evaluate(self.page, js)
+
+    def locator(self, sel):
+        return Loc(self.page, sel)
+
+
+def framed(monkeypatch, *frames, **kw):
+    """The page itself shows no window (evaluate gives nothing there); the frames do."""
+    monkeypatch.setattr(Page, "frames", property(lambda self: [Main(self), *(Frame(self, **f) for f in frames)]), raising=False)
+    return wait(monkeypatch, **kw)
+
+
+class Main(Frame):
+    def evaluate(self, js, *a):
+        return ""
+
+
+def test_offer_in_a_frame_is_answered(monkeypatch):
+    ok, page = framed(monkeypatch, {"broken": True}, {}, chosen="2-year protection plan")
+    assert ok and page.clicks == ["No, thanks", "Proceed"] and page.bought_plan is False
+
+
+def test_a_hidden_frame_is_left_alone(monkeypatch):
+    ok, page = framed(monkeypatch, {"shown": False})
+    assert not ok and "Proceed" not in page.clicks
+
+
+def test_the_error_says_where_proceed_is(monkeypatch):
+    _, page = framed(monkeypatch, {}, stuck=True)
+    clue = EbayUS(Account("e", "ebay", "us", "eBay US")).checkout_clue(page)
+    assert clue == "; offer window: Proceed [button.btn < div.foot] on https://www.ebay.com/vas/offer"
