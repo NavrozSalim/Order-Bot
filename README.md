@@ -145,10 +145,13 @@ number `UNREAD` (so a rerun cannot buy it twice) and an error asking you to chec
   The values are never logged or shown; the window says "card ending 1111". Not set: the line fails before checkout
   with the names of the missing variables.
 * **Customer postcode on the product page.** Right after the product page opens, before stock and price are read:
-  * Amazon (AU and US): "Deliver to" at the top of the page is set to the customer's postcode (Amazon AU: the postcode,
+  * Amazon AU: "Deliver to" at the top of the page is set to the customer's postcode (the postcode,
     then the customer's suburb from Amazon's list for it, then Apply; no matching suburb picks that postcode's first
     one). If it does not change,
     or Amazon says the item cannot be delivered there, the line is `failed` and nothing is bought.
+  * Amazon US: "Deliver to" is not touched, so the product page is opened once and stock and price are those of the
+    account's own location. The customer's address is entered at checkout: no delivery date there, a date after the day
+    limits or an Order Total above Max Total means nothing is bought.
   * eBay AU: the item's postage calculator is asked about the customer's postcode and quantity. "Doesn't post to" fails
     the line; no answer goes on to checkout, which uses the customer's address anyway.
   * Costco AU, Costway AU, Vevor AU: the product page has no postcode to set; the address is entered at checkout.

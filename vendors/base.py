@@ -752,6 +752,8 @@ class Vendor:
             self.reload_if_blocked(page, url)
             self.guard(page)
 
+    sets_postcode = True  # False: the product page is left as it is, and checkout checks the customer's address
+
     def set_delivery_postcode(self, page, line):
         """Make the product page show stock and price for the customer's postcode (line.postcode).
 

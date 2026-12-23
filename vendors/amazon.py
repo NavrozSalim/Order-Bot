@@ -20,6 +20,10 @@ class Amazon(Vendor):
     name = "amazon"
     region = "us"
     base = "https://www.amazon.com"
+    # Amazon US: the customer's ZIP is not typed in "Deliver to". That opened every product page twice and changed
+    # the account's location for every order. Checkout has the customer's address and stops an order Amazon cannot
+    # deliver, delivers too late or charges too much for.
+    sets_postcode = False
     stock_selectors = ["#availability", "#availabilityInsideBuyBox_feature_div", "#outOfStock"]
     price_selectors = ["#corePrice_feature_div .a-offscreen", "#corePriceDisplay_desktop_feature_div .a-offscreen",
                        "#apex_desktop .a-price .a-offscreen", "#price_inside_buybox", "#priceblock_ourprice"]
@@ -486,8 +490,15 @@ class Amazon(Vendor):
         settle(page, 2500)
 
     def set_delivery_postcode(self, page, line):
-        """Set "Deliver to" (top of the page) to the customer's postcode, so stock, price and
-        "cannot be delivered" are for the customer, not for the purchase account's own address."""
+        """Amazon AU: set "Deliver to" (top of the page) to the customer's postcode, so stock, price and
+        "cannot be delivered" are for the customer, not for the purchase account's own address.
+        Amazon US: nothing is clicked or typed; only what the page already says is read."""
+        if not self.sets_postcode:
+            said = _buybox_text(page)
+            if any(p in said for p in NO_DELIVERY_TEXT):
+                raise VendorError("Amazon does not deliver this item to the place chosen on the purchase account "
+                                  f"({_glow_text(page)[:60] or 'not shown'}), so it cannot be put in the cart; not bought")
+            return
         want = re.sub(r"\D", "", line.postcode or "")
         if not want:
             raise VendorError("the order has no postcode; Amazon 'Deliver to' was not set")

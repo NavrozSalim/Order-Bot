@@ -5,6 +5,7 @@ import pytest
 
 from core import ebay_rates
 from vendors.amazon import Amazon, _shows_postcode
+from vendors.amazon_au import AmazonAU
 from vendors.base import VendorError
 from vendors.ebay_au import EbayAU
 from tests.helpers import FakePage, kogan_row
@@ -49,7 +50,7 @@ def test_shows_postcode_matches_whole_number_only():
 
 def test_amazon_already_on_postcode_clicks_nothing():
     page = FakePage('<span id="glow-ingress-line2">Sydney 2000</span><div id="availability">In stock</div>')
-    Amazon(ACCOUNT).set_delivery_postcode(page, SimpleNamespace(postcode="2000", buy_qty=1))
+    AmazonAU(ACCOUNT).set_delivery_postcode(page, SimpleNamespace(postcode="2000", buy_qty=1))
     assert page.clicks == []
 
 
@@ -57,12 +58,50 @@ def test_amazon_cannot_deliver_to_postcode_stops_the_line():
     page = FakePage('<span id="glow-ingress-line2">Perth 6000</span>'
                     '<div id="availability">This item cannot be shipped to your selected delivery location.</div>')
     with pytest.raises(VendorError, match="does not deliver this item to 6000"):
-        Amazon(ACCOUNT).set_delivery_postcode(page, SimpleNamespace(postcode="6000", buy_qty=1))
+        AmazonAU(ACCOUNT).set_delivery_postcode(page, SimpleNamespace(postcode="6000", buy_qty=1))
 
 
 def test_amazon_order_without_postcode_stops_the_line():
     with pytest.raises(VendorError, match="no postcode"):
-        Amazon(ACCOUNT).set_delivery_postcode(FakePage(""), SimpleNamespace(postcode="", buy_qty=1))
+        AmazonAU(ACCOUNT).set_delivery_postcode(FakePage(""), SimpleNamespace(postcode="", buy_qty=1))
+
+
+def test_amazon_au_still_types_the_postcode(monkeypatch):
+    typed = []
+    monkeypatch.setattr(AmazonAU, "open_glow", lambda self, page: typed.append("opened") or (_ for _ in ()).throw(VendorError("x")))
+    with pytest.raises(VendorError):
+        AmazonAU(ACCOUNT).set_delivery_postcode(FakePage('<span id="glow-ingress-line2">Perth 6000</span>'),
+                                                SimpleNamespace(postcode="2000", buy_qty=1))
+    assert typed == ["opened"]
+
+
+def test_amazon_us_leaves_the_location_alone(monkeypatch):
+    """No click, no typing and no second load of the product page, whatever ZIP the customer has."""
+    monkeypatch.setattr(Amazon, "open_glow", lambda self, page: pytest.fail("Deliver to was opened"))
+    page = FakePage('<span id="glow-ingress-line2">New York 10001</span><div id="availability">In Stock</div>')
+    page.reload = lambda *a, **k: pytest.fail("the product page was loaded again")
+    for postcode in ("29706", ""):
+        Amazon(ACCOUNT).set_delivery_postcode(page, SimpleNamespace(postcode=postcode, buy_qty=1))
+    assert page.clicks == []
+
+
+def test_amazon_us_says_which_place_an_item_does_not_go_to():
+    page = FakePage('<span id="glow-ingress-line2">Honolulu 96813</span>'
+                    '<div id="availability">This item cannot be shipped to your selected delivery location.</div>')
+    with pytest.raises(VendorError, match="chosen on the purchase account .*Honolulu 96813.*not bought"):
+        Amazon(ACCOUNT).set_delivery_postcode(page, SimpleNamespace(postcode="29706", buy_qty=1))
+
+
+def test_the_bot_window_does_not_name_a_postcode_step_on_amazon_us(tmp_path, caplog):
+    class NoPostcode(FakeVendor):
+        sets_postcode = False
+    for vendor, shown in ((FakeVendor, True), (NoPostcode, False)):
+        caplog.clear()
+        (tmp_path / str(shown)).mkdir()
+        with caplog.at_level("INFO"):
+            run_au(tmp_path / str(shown), [kogan_row("K1", "K-1")], [("K-1", "amazon_au", AMZ, "")], vendor=vendor)
+        assert ("set delivery postcode" in caplog.text) is shown
+        assert ("read delivery message" in caplog.text) is not shown
 
 
 def _rates(*texts):

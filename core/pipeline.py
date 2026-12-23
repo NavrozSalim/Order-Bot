@@ -227,10 +227,19 @@ def _lookup(line, mapping, vendor, lazy):
             pass
 
 
+def _postcode_step(at, vendor, page, line):
+    """Stock, price and delivery on the product page for the customer's postcode, where the vendor sets it."""
+    if getattr(vendor, "sets_postcode", True):
+        at("set delivery postcode", getattr(line, "postcode", ""))
+    else:
+        at("read delivery message")
+    vendor.set_delivery_postcode(page, line)
+
+
 def _read_product(line, mapping, vendor, lazy):
     """Open the product in the purchase account's Chrome and report the price and stock it shows.
 
-    Same page steps as a purchase up to "read price" (customer's postcode, variant, stock, price); nothing
+    Same page steps as a purchase up to "read price" (customer's postcode where it is set, variant, stock, price); nothing
     is added to the cart. The web app decides the order from this when its own scraper was refused."""
     entry = mapping.get(sku_key(line.sku))
     if entry is None:
@@ -242,8 +251,7 @@ def _read_product(line, mapping, vendor, lazy):
     try:
         at("open product", entry.url)
         vendor.open_product(page, entry.url)
-        at("set delivery postcode", getattr(line, "postcode", ""))
-        vendor.set_delivery_postcode(page, line)
+        _postcode_step(at, vendor, page, line)
         at("select variant", entry.vendor_sku or "-")
         vendor.select_variant(page, entry.vendor_sku)
         at("read stock")
@@ -303,13 +311,12 @@ def _precheck(line, mapping, account, vendor, store):
 
 
 def _check_and_add(at, line, entry, vendor, session, page, shot_base):
-    """Product page: customer's postcode, variant, stock, price, SKU, quantity, then Add to cart.
+    """Product page: customer's postcode where it is set, variant, stock, price, SKU, quantity, then Add to cart.
 
     Returns (stock, result): result is None when the item was added, else why it was not."""
     at("open product", entry.url)
     vendor.open_product(page, entry.url)
-    at("set delivery postcode", getattr(line, "postcode", ""))
-    vendor.set_delivery_postcode(page, line)  # stock / price / delivery for the customer's postcode
+    _postcode_step(at, vendor, page, line)
     at("select variant", entry.vendor_sku or "-")
     vendor.select_variant(page, entry.vendor_sku)
     at("read stock")
