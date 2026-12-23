@@ -105,6 +105,10 @@ class EbayAU(Ebay):
             # The item page can show "Ships to"; checkout counts only once the item page is gone.
             if "/itm/" not in (page.url or "") and wait_visible(page, CHECKOUT_READY, 500) is not None:
                 return True
+            if self.decline_offer(page):   # answered: eBay opens checkout from here, so the wait starts again
+                start = time.monotonic()
+                deadline = start + CHECKOUT_WAIT_MS / 1000
+                continue
             if time.monotonic() >= deadline:
                 return False
             self.guard(page)
@@ -121,6 +125,11 @@ class EbayAU(Ebay):
                 page.wait_for_timeout(1000)
             except Exception:
                 return False
+
+    def decline_offer(self, page):
+        """An offer window eBay puts between Buy It Now and checkout (eBay US: protection plans). True when a button in
+        it was clicked. Nothing to answer on eBay AU."""
+        return False
 
     def wait_for_customer_send_to(self, page, line):
         """After the address is added eBay may leave Send to on "Select a delivery address": open the list with
