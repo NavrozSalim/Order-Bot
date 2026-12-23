@@ -6,8 +6,10 @@ Config: agent.json (see agent.example.json) or env ORDERBOT_SERVER / ORDERBOT_TO
 """
 import json
 import os
+import socket
 import subprocess
 import sys
+import threading
 import time
 import traceback
 from datetime import datetime, timedelta
@@ -23,6 +25,12 @@ STDOUT_LIMIT = 20000
 # Job kinds this agent handles. "fetch_orders" downloads the marketplace orders file from the seller portal;
 # "purchase" buys one order (its mapping carries Max Price, which this bot enforces).
 KINDS = "run,fetch_orders,purchase,lookup_order,read_product"
+FETCH_KINDS = "fetch_orders"  # agent.json "fetch_only": this laptop downloads its own shop's orders and never buys
+REPORT_IN_SECONDS = 30        # during a fetch: tell the app the laptop is on
+UPDATE_CHECK_SECONDS = 1800   # agent.json "auto_update": look for a newer bot while waiting
+EXIT_UPDATE = 75              # start.bat gets the new version and starts the bot again
+EXIT_ALREADY_RUNNING = 76     # start.bat closes
+ONE_BOT_PORT = 47613          # held while a fetch laptop's bot runs, so a second window does not start another
 LOG_DAYS = 14  # logs/agent-<date>.log: everything this window showed, kept two weeks
 EXIT_MEANING = {
     0: "finished",
@@ -113,6 +121,9 @@ def build_command(job, python, workdir):
 
 
 def _default_fetcher(marketplace, dest_dir, root):
+    if marketplace == "reverb":  # the account's own fetch laptop, signed in to its shop
+        from core.reverb_portal import fetch_reverb_file
+        return fetch_reverb_file(dest_dir, root)
     from core.portal import fetch_orders_file, load_portals, portal_config
     cfg = portal_config(load_portals(Path(root) / "portals.json"), marketplace)
     return fetch_orders_file(marketplace, cfg, dest_dir)
@@ -126,6 +137,7 @@ class Agent:
         self.vpn = vpn if vpn is not None else Vpn.from_config(cfg)
         self.headers = {"Authorization": f"Bearer {cfg['token']}"}
         self.log_dir = self.root / "logs"
+        self.update_checked = time.monotonic()  # start.bat has just looked for an update
 
     def say(self, msg="", stamp=True):
         """Print on the agent window with the time, and keep it in logs/agent-<date>.log."""
@@ -185,14 +197,31 @@ class Agent:
         return self.cfg["server"] + path
 
     def next_job(self):
-        params = {"kinds": KINDS}
+        params = {"kinds": FETCH_KINDS if self.cfg.get("fetch_only") else KINDS}
         if self.cfg.get("regions"):
             params["regions"] = ",".join(self.cfg["regions"])
+        if self.cfg.get("fetch_only"):  # shown in the web app's Fetch laptops window
+            params.update(self.laptop_info())
         r = self.http.get(self.url("/api/v1/ingest/order-bot/next-job/"), headers=self.headers,
                           params=params, timeout=30)
         r.raise_for_status()
         data = r.json()
         return data if data.get("job_id") else None
+
+    def laptop_info(self):
+        from core.reverb_portal import saved_shop
+        from laptop_update import current_version
+        info = {"version": current_version(self.root), "shop": saved_shop(self.root),
+                "profile": self.cfg.get("chrome_profile_name") or self.cfg.get("chrome_profile")}
+        return {k: str(v) for k, v in info.items() if v}
+
+    def update_due(self):
+        """True when the web app has a newer bot (one-click laptops, looked up every half hour while waiting)."""
+        if not self.cfg.get("auto_update") or time.monotonic() - self.update_checked < UPDATE_CHECK_SECONDS:
+            return False
+        self.update_checked = time.monotonic()
+        from laptop_update import update_waiting
+        return update_waiting(self.cfg, self.root, self.http)
 
     def download(self, path, dest):
         r = self.http.get(self.url(path), headers=self.headers, timeout=120)
@@ -247,6 +276,13 @@ class Agent:
             except Exception:
                 pass
         attention.set_notifier(tell)
+        # A fetch can take minutes (Reverb's "please wait", a sign-in): keep telling the app this laptop is on.
+        done = threading.Event()
+
+        def report_in():
+            while not done.wait(REPORT_IN_SECONDS):
+                self._cancelled(job)  # the status check also marks the laptop as seen
+        threading.Thread(target=report_in, daemon=True).start()
         try:
             path = Path(self.fetcher(job["marketplace"], work, self.root))
             with open(path, "rb") as fh:
@@ -264,6 +300,7 @@ class Agent:
             text = str(e) or type(e).__name__
             self.say(f"  fetch failed: {type(e).__name__}: {text}")
         finally:
+            done.set()
             attention.set_notifier(None)
             # The orders file holds customer addresses: do not keep it on the laptop.
             if path is not None:
@@ -406,7 +443,10 @@ class Agent:
         self.say(("  " if ok else "  WARNING: ") + msg + ("" if ok else " Jobs will be stopped until it is connected."))
         self.say(f"Order bot laptop agent polling {self.cfg['server']} (Ctrl+C to stop). "
                  f"This window is also saved in {self.log_dir}")
-        if self.cfg.get("regions"):
+        if self.cfg.get("fetch_only"):
+            self.say(f"  Fetches the orders of {self.cfg.get('account') or 'this account'} when you click Fetch in the "
+                     "web app. This laptop never buys anything.")
+        elif self.cfg.get("regions"):
             self.say(f"  Buys orders of {' and '.join(r.upper() for r in self.cfg['regions'])} stores only "
                      f"(agent.json \"regions\").")
         else:
@@ -427,8 +467,25 @@ class Agent:
             if job:
                 self.run_one(job)
                 self.say("waiting for the next job...")
+            elif self.update_due():
+                self.say("A newer version of the bot is ready: restarting with it.")
+                return EXIT_UPDATE
             else:
                 self.sleep(self.cfg["poll_seconds"])
+
+
+def hold_one_bot(port=ONE_BOT_PORT):
+    """The open socket that marks 'the bot is running on this laptop', or None when another window has it."""
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        s.bind(("127.0.0.1", port))
+        s.listen(1)
+        return s
+    except OSError:
+        s.close()
+        return None
 
 
 def main():
@@ -438,8 +495,12 @@ def main():
     except SystemExit as e:
         print(f"AGENT DID NOT START: {e}")
         return 1
+    held = hold_one_bot() if agent.cfg.get("fetch_only") else True
+    if held is None:
+        print("The bot is already running on this laptop in another window. This one closes.")
+        return EXIT_ALREADY_RUNNING
     try:
-        agent.loop()
+        return agent.loop() or 0
     except KeyboardInterrupt:
         agent.say("Agent stopped (Ctrl+C).")
         return 0
@@ -447,7 +508,6 @@ def main():
         agent.say("\n".join(["=" * 70, f"AGENT CRASHED: {type(e).__name__}: {e}", traceback.format_exc().rstrip(),
                              "=" * 70]))
         return 1
-    return 0
 
 
 if __name__ == "__main__":

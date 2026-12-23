@@ -212,6 +212,33 @@ remaining and log files while it works and again at the end, then deletes the or
 `work/`. Cancelling a run in the page stops the bot on the laptop. `chrome_profile` / `user_data_dir` on a purchase
 account refer to folders on this laptop. Screenshots stay on the laptop under `work/<run id>/output/screenshots/`.
 
+## One-click fetch laptops
+
+US stores: each account (WMS, ZAK, INHA, ...) has its own laptop that only downloads the orders file. Buying stays on
+the buying laptop. A fetch laptop never gets a purchase, and the buying laptop never gets a Reverb fetch.
+
+Set one up:
+
+1. In the app: Orders, **Fetch laptops**, **Download setup** next to the account.
+2. Copy the file to that laptop and double-click it. It installs its own Python, the libraries, Chrome if it is
+   missing, and the bot, in `%USERPROFILE%\SellerPilotFetchBot`. Nothing on the laptop has to be there before.
+3. Pick the Chrome profile that is signed in to Reverb (close Chrome when it asks), or sign in once in the window
+   that opens. The bot works on its own copy of the profile.
+
+The setup makes two desktop icons: **<account> fetch bot** (starts by itself with Windows; keep the window open and the
+laptop awake) and **<account> Reverb sign-in** (when Reverb has signed the bot out).
+
+- **What Fetch does:** `reverb.com/my/selling/orders`, Export, Orders, Download Export, then it sends the file to the
+  app (`core/reverb_portal.py`). It runs only when someone clicks Fetch.
+- **Sign-in page, "are you human", "please wait":** the bot beeps and waits for a person (`human_wait_minutes`). It
+  never solves a check or types a password.
+- **Wrong shop:** the first sign-in is remembered in `shop.json`; another shop stops the fetch. The app also refuses a
+  file whose orders belong to another store.
+- **Updates:** the app hands out the newest `main` of this repo, and the laptop installs it when it is idle
+  (`laptop_update.py`). So a push to `main` reaches every fetch laptop by itself. `agent.json`, `shop.json`, the Chrome
+  profile and the logs are kept.
+- **New laptop for an account:** download a new setup file. The old laptop stops working at once.
+
 ## Auto Purchasing (web app Orders page)
 
 The laptop agent (`run_agent.bat`) now also takes two jobs from the Orders page of the web app:

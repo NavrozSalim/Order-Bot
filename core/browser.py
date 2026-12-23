@@ -75,7 +75,9 @@ def find_account(accounts, name, region):
 def _chrome_exe(account):
     cands = [account.chrome_path, os.environ.get("CHROME_PATH", ""), shutil.which("chrome") or "",
              r"C:\Program Files\Google\Chrome\Application\chrome.exe",
-             r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe"]
+             r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+             # Installed for one Windows user only (no administrator).
+             os.path.join(os.environ.get("LOCALAPPDATA", ""), "Google", "Chrome", "Application", "chrome.exe")]
     for c in cands:
         if c and Path(c).exists():
             return c

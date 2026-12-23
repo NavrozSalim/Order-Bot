@@ -15,3 +15,7 @@ portals.json
 logs/
 # the purchase card (ORDERBOT_CARD_*): never committed
 .env
+# one-click fetch laptops: the shop it is tied to, the installed version, half-written updates
+shop.json
+version.txt
+*.new
