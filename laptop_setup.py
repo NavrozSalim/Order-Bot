@@ -112,8 +112,7 @@ def sign_in(root=ROOT, chrome=reverb.reverb_chrome, say=print, minutes=SIGN_IN_M
                 idle += 1
                 if idle == 45:
                     reverb.show_buttons(view)
-                    say(f"  Reverb is open ({view.url.split('?')[0] or 'no address'}), but the bot does not find its "
-                        "Export button.")
+                    say(f"  {reverb.no_export(view)}")
                     return NO_EXPORT
                 if idle % 15 == 0:
                     say("  The bot does not see the Export button yet. It opens the page again.")

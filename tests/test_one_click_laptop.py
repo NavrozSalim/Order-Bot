@@ -84,13 +84,15 @@ def test_sign_in_step(tmp_path):
     assert "was closed" in said[-1]
 
 
-@pytest.mark.parametrize("page", [Page(no_export=True), Page(states=["loading"])])
-def test_sign_in_step_never_waits_in_silence(tmp_path, page):
+@pytest.mark.parametrize("page, says", [(Page(no_export=True), "Export button was not found"),
+                                        (Page(states=["shell"]), "Close all Chrome windows"),
+                                        (Page(states=["loading"]), "Close all Chrome windows")])
+def test_sign_in_step_never_waits_in_silence(tmp_path, page, says):
     said = []
     laptop_setup.configure(tmp_path, ENV)
     assert laptop_setup.sign_in(tmp_path, lambda root: page, said.append, minutes=30) == laptop_setup.NO_EXPORT
     assert page.waited == 90000 and page.loads == 3 and page.closed
-    assert "does not find its Export button" in said[-1] and "opens the page again" in said[1]
+    assert says in said[-1] and "opens the page again" in said[1]
 
 
 def test_setup_shows_the_sign_in_messages_at_once():

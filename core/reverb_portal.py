@@ -16,7 +16,7 @@ from urllib.parse import urlsplit
 
 from .attention import notify, wait_for_human
 from .browser import ROOT
-from .own_chrome import OwnChrome
+from .own_chrome import FEW, OwnChrome
 from .portal import PortalError
 
 ORDERS_URL = "https://reverb.com/my/selling/orders"
@@ -31,7 +31,7 @@ EXPORT = re.compile(r"^\s*Export\s*$", re.I)
 EXPORT_MORE = re.compile(r"^\s*Export\b", re.I)  # a longer name, such as "Export orders"
 ORDERS = re.compile(r"^\s*Orders\b", re.I)
 DOWNLOAD = re.compile(r"^\s*Download Export\s*$", re.I)
-BUTTONS = ("button", "link", "menuitem", "text")
+BUTTONS = ("button", "link", "menuitem", "text", "other")
 # Where Reverb goes after a sign-in: its home page or the seller's pages. Not a page in the middle of signing in.
 SIGNED_IN_PATH = re.compile(r"^(/[a-z]{2}(-[a-z]{2})?)?(/my(/.*)?)?/?$", re.I)
 SHOP_PATH = re.compile(r"^(?:/[a-z]{2}(?:-[a-z]{2})?)?/shop/([^/]+)/?$", re.I)
@@ -115,7 +115,17 @@ def _wait_for(page, find, seconds):
 def show_buttons(view):
     """The names of the page's buttons on the bot's window, to see what Reverb changed. No links: they name buyers."""
     names = list(dict.fromkeys(n.name[:40] for n in view.nodes if n.kind in ("button", "radio", "menuitem") and n.name))
-    print(f"[reverb] {len(view.nodes)} things read on the page. Buttons: {', '.join(names[:40]) or 'none'}", flush=True)
+    print(f"[reverb] {view.note or f'{len(view.nodes)} things read on the page'}. Buttons: "
+          f"{', '.join(names[:40]) or 'none'}", flush=True)
+
+
+def no_export(view):
+    """What to tell the person when the page is open and the bot does not find its Export button."""
+    if len(view.nodes) < FEW:
+        return ("Reverb is open on the laptop, but Chrome does not let the bot see what is on the page. Close all Chrome "
+                "windows on the laptop once, then try again.")
+    return ("The Export button was not found on the Reverb orders page. "
+            f"The page shown was {view.url.split('?')[0] or 'empty'}.")
 
 
 def open_orders_page(page):
@@ -130,8 +140,7 @@ def open_orders_page(page):
         if state in ("open", "loading"):
             if reloads:
                 show_buttons(view)
-                raise PortalError("The Export button was not found on the Reverb orders page. "
-                                  f"The page shown was {view.url.split('?')[0] or 'empty'}.")
+                raise PortalError(no_export(view))
             reloads += 1
         elif state == "please wait" and waited < PLEASE_WAIT_TRIES:
             waited += 1

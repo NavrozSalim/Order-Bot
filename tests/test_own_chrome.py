@@ -127,6 +127,50 @@ def test_only_the_new_wanted_file_leaves_downloads(user_data, tmp_path):
     assert c.take_download(c.files(), lambda p: True, dest, 2) is None
 
 
+def desktop_with(documents, bar="reverb.com/my/selling/orders", contents=None):
+    """A Desktop whose window holds these documents ({address: number of things in it}) and this address bar."""
+    d, woken = Desktop.__new__(Desktop), []
+    docs = [Node("document", "page", address, element=address) for address in documents]
+
+    class Uia:
+        def ElementFromHandle(self, hwnd):
+            return "window"
+
+    def everything(element, kind_id=None, scope=4):
+        if kind_id == 50030:
+            return docs
+        if kind_id == 50004:
+            return [Node("edit", "Your email", "me@shop.example"), Node("edit", "Search", "x.y"),
+                    Node("edit", "Address and search bar", bar)]
+        return [Node("button", f"{element} {i}") for i in range(documents[element])]
+    d.uia, d._all, d.com_error = Uia(), everything, OSError
+    d.alive, d.title, d.wake = lambda h: True, lambda h: "Reverb", lambda h: woken.append(h) or 1
+    d.woken = woken
+    return d
+
+
+def test_the_page_in_the_address_bar_is_read_not_chromes_own_pages():
+    page = "https://www.reverb.com/my/selling/orders"
+    d = desktop_with({"chrome://webui-toolbar.top-chrome/": 30, "https://gemini.google.com/glic": 40, page: 50})
+    view = d.view(1)
+    assert view.url == page and len(view.nodes) == 50 and view.nodes[0].name.startswith(page) and d.woken == []
+    # A Chrome that gives no page its address: Chrome's own pages are still left out.
+    view = desktop_with({"chrome://webui-toolbar.top-chrome/": 30, "": 20}).view(1)
+    assert view.url == "reverb.com/my/selling/orders" and len(view.nodes) == 20
+
+
+def test_a_page_of_which_chrome_gives_only_the_shell_is_asked_for_more():
+    d = desktop_with({"https://reverb.com/my/selling/orders": 1})
+    view = d.view(7)
+    assert d.woken == [7] and view.note == "1 things read on the page, 1 documents in the window, asked 1 page windows for more"
+
+    def fails(*a, **k):
+        raise OSError("busy")
+    d._all = fails
+    view = d.view(7)
+    assert view.nodes == () and "could not be read (busy)" in view.note and d.woken == [7, 7]
+
+
 def test_find_goes_by_kind_first():
     view = View(nodes=(Node("text", "Export"), Node("button", "Exported"), Node("button", " Export ")))
     assert view.find(re.compile(r"^\s*Export\s*$"), "button", "text") is view.nodes[2]
@@ -148,7 +192,20 @@ def small_window():
     user.CreateWindowExW.argtypes = [w.DWORD, w.LPCWSTR, w.LPCWSTR, w.DWORD] + [ctypes.c_int] * 4 + \
                                     [w.HWND, w.HMENU, w.HINSTANCE, w.LPVOID]
     user.PostThreadMessageW.argtypes = [w.DWORD, w.UINT, w.WPARAM, w.LPARAM]
-    made, ready = {}, threading.Event()
+    user.DefWindowProcW.restype = w.LPARAM
+    user.DefWindowProcW.argtypes = [w.HWND, w.UINT, w.WPARAM, w.LPARAM]
+    made, ready = {"asked": []}, threading.Event()
+    kind = ctypes.WINFUNCTYPE(w.LPARAM, w.HWND, w.UINT, w.WPARAM, w.LPARAM)
+
+    class WindowClass(ctypes.Structure):
+        _fields_ = [("style", w.UINT), ("proc", kind), ("a", ctypes.c_int), ("b", ctypes.c_int), ("instance", w.HANDLE),
+                    ("icon", w.HANDLE), ("cursor", w.HANDLE), ("brush", w.HANDLE), ("menu", w.LPCWSTR), ("name", w.LPCWSTR)]
+
+    @kind
+    def proc(hwnd, msg, wp, lp):
+        if msg == 0x003D:
+            made["asked"].append(ctypes.c_long(lp & 0xFFFFFFFF).value)
+        return user.DefWindowProcW(hwnd, msg, wp, lp)
 
     def serve():  # a window is answered by the thread that made it
         shown, child = 0x10000000, 0x40000000
@@ -156,6 +213,10 @@ def small_window():
                                    None, None, None, None)
         for name, style in (("Export", 0), ("Orders", 9), ("Payments", 9)):
             made[name] = user.CreateWindowExW(0, "Button", name, child | shown | style, 5, 5, 90, 25, top, None, None, None)
+        # A page window as Chrome has it: it notes what it is asked (WM_GETOBJECT, with the object's number).
+        cls = WindowClass(proc=proc, name="Chrome_RenderWidgetHostHWND")
+        user.RegisterClassW(ctypes.byref(cls))
+        made["page"] = user.CreateWindowExW(0, cls.name, "Reverb page", child | shown, 5, 40, 90, 25, top, None, None, None)
         made.update(top=top, thread=ctypes.WinDLL("kernel32").GetCurrentThreadId())
         ready.set()
         msg = w.MSG()
@@ -163,6 +224,7 @@ def small_window():
             user.TranslateMessage(ctypes.byref(msg))
             user.DispatchMessageW(ctypes.byref(msg))
         user.DestroyWindow(w.HWND(top))
+        user.UnregisterClassW(cls.name, None)
     thread = threading.Thread(target=serve, daemon=True)
     thread.start()
     assert ready.wait(5)
@@ -182,7 +244,8 @@ def test_windows_part_reads_and_presses(small_window):
         ("button", "Export", False), ("radio", "Orders", False), ("radio", "Payments", False)]
     desktop.press(nodes[1], top)
     assert [n.on for n in read()] == [False, True, False]
-    assert desktop.view(top) == View(title="Stand-in")  # no web page in it
+    view = desktop.view(top)
+    assert (view.url, view.title, view.nodes) == ("", "Stand-in", ())  # no web page in it
     assert desktop.alive(top) and top not in desktop.windows()  # not a Chrome window: never touched
     assert desktop._program(top).startswith("python") and desktop.locked() in (True, False)
 
@@ -218,3 +281,23 @@ def test_window_is_closed_by_its_own_x(small_window):
     assert sent == []  # its tabs cannot be read: left open rather than closing someone's tabs
     desktop.close(small_window["top"], only_ours=True)
     assert sent == [(small_window["top"], 0x0010, 0, 0)]
+
+
+def test_chrome_is_asked_the_way_a_screen_reader_asks(small_window):
+    """Chrome's rule: answer its object 1, then read a name (which needs the page's object, -4). Both, or no contents."""
+    desktop = Desktop()
+    del small_window["asked"][:]
+    names, real = [], desktop.IAccessible.accName
+
+    class Noted(desktop.IAccessible):
+        _iid_ = desktop.IAccessible._iid_
+
+        def accName(self, child):
+            names.append(real.__get__(self)(child))
+            return names[-1]
+    desktop.IAccessible = Noted
+    assert desktop.wake(small_window["top"]) == 1
+    assert names == ["Reverb page"]
+    asked = small_window["asked"]
+    assert 1 in asked and -4 in asked[asked.index(1):]
+    assert desktop.wake(small_window["Export"]) == 0  # no page in it: nothing is asked

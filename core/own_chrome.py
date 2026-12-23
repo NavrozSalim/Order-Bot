@@ -32,7 +32,8 @@ CLOSED = "The Chrome window the bot opened was closed. Click Fetch again."
 # UI Automation numbers (UIAutomationClient.h)
 KINDS = {50000: "button", 50002: "checkbox", 50004: "edit", 50005: "link", 50011: "menuitem", 50013: "radio",
          50019: "tab", 50020: "text", 50030: "document", 50031: "button"}
-P_TYPE, P_NAME, P_VALUE, P_SELECTED, P_TOGGLE, P_OLD_VALUE = 30003, 30005, 30045, 30079, 30086, 30093
+P_TYPE, P_NAME, P_VALUE, P_SELECTED, P_TOGGLE, P_OLD_VALUE, P_OLD_STATE = 30003, 30005, 30045, 30079, 30086, 30093, 30096
+FEW = 10                # a page with fewer things than this was not read: Chrome gave only its outer shell
 ELEMENT, DESCENDANTS, SUBTREE = 1, 4, 7
 
 
@@ -51,6 +52,7 @@ class View:
     url: str = ""
     title: str = ""
     nodes: tuple = ()
+    note: str = ""          # how it was read, for the bot's window when something is not found
 
     @property
     def text(self):
@@ -72,16 +74,18 @@ class Desktop:
 
             self.com_error = comtypes.COMError
             comtypes.client.GetModule("UIAutomationCore.dll")
+            comtypes.client.GetModule("oleacc.dll")
             from comtypes.gen import UIAutomationClient as api
+            from comtypes.gen.Accessibility import IAccessible
 
-            self.api = api
+            self.api, self.IAccessible = api, IAccessible
             self.uia = comtypes.client.CreateObject(api.CUIAutomation, interface=api.IUIAutomation)
         except Exception as e:
             raise PortalError(f"The bot cannot work with Chrome on this laptop ({type(e).__name__}). Run the setup "
                               "file again.") from None
         from ctypes import wintypes as w
 
-        self.user, kernel = ctypes.WinDLL("user32"), ctypes.WinDLL("kernel32")
+        self.user, kernel, self.oleacc = ctypes.WinDLL("user32"), ctypes.WinDLL("kernel32"), ctypes.WinDLL("oleacc")
         self.kernel = kernel
         for fn, res, args in (
                 (self.user.OpenInputDesktop, w.HANDLE, [w.DWORD, w.BOOL, w.DWORD]),
@@ -93,6 +97,10 @@ class Desktop:
                 (self.user.GetWindowTextW, ctypes.c_int, [w.HWND, w.LPWSTR, ctypes.c_int]),
                 (self.user.GetWindowThreadProcessId, w.DWORD, [w.HWND, ctypes.POINTER(w.DWORD)]),
                 (self.user.PostMessageW, w.BOOL, [w.HWND, w.UINT, w.WPARAM, w.LPARAM]),
+                (self.user.SendMessageTimeoutW, w.LPARAM, [w.HWND, w.UINT, w.WPARAM, w.LPARAM, w.UINT, w.UINT,
+                                                           ctypes.POINTER(ctypes.c_size_t)]),
+                (self.oleacc.AccessibleObjectFromWindow, ctypes.c_long, [w.HWND, w.DWORD, ctypes.c_void_p,
+                                                                         ctypes.c_void_p]),
                 (self.user.GetCursorPos, w.BOOL, [ctypes.POINTER(w.POINT)]),
                 (self.user.WindowFromPoint, w.HWND, [w.POINT]), (self.user.GetAncestor, w.HWND, [w.HWND, w.UINT]),
                 (kernel.OpenProcess, w.HANDLE, [w.DWORD, w.BOOL, w.DWORD]), (kernel.CloseHandle, w.BOOL, [w.HANDLE]),
@@ -154,7 +162,7 @@ class Desktop:
     def _all(self, element, kind_id=None, scope=DESCENDANTS):
         """The elements below ``element`` as Nodes, read in one call (thousands one by one would take minutes)."""
         cache = self.uia.CreateCacheRequest()
-        for prop in (P_TYPE, P_NAME, P_VALUE, P_SELECTED, P_TOGGLE, P_OLD_VALUE):
+        for prop in (P_TYPE, P_NAME, P_VALUE, P_SELECTED, P_TOGGLE, P_OLD_VALUE, P_OLD_STATE):
             cache.AddProperty(prop)
         want = self.uia.CreateTrueCondition() if kind_id is None else self.uia.CreatePropertyCondition(P_TYPE, kind_id)
         found = element.FindAllBuildCache(scope, want, cache)
@@ -164,25 +172,63 @@ class Desktop:
             get = e.GetCachedPropertyValue
             out.append(Node(kind=KINDS.get(get(P_TYPE), "other"), name=str(get(P_NAME) or "").strip(),
                             value=str(get(P_VALUE) or get(P_OLD_VALUE) or "").strip(),
-                            on=get(P_SELECTED) is True or get(P_TOGGLE) == 1, element=e))
+                            on=get(P_SELECTED) is True or get(P_TOGGLE) == 1 or bool((get(P_OLD_STATE) or 0) & 0x10),
+                            element=e))
         return out
 
+    def wake(self, hwnd):
+        """Ask Chrome for the contents of its pages, as a screen reader does.
+
+        A Chrome that is already open gives other programs only the outer shell of a page. It builds the contents when
+        a program answers its "is a screen reader there?" (object 1) and also reads a name (Chromium's
+        legacy_render_widget_host_win.cc and AXPlatform::OnScreenReaderHoneyPotQueried). They come a moment later.
+        """
+        pages = []
+
+        @ctypes.WINFUNCTYPE(self.w.BOOL, self.w.HWND, self.w.LPARAM)
+        def each(child, _):
+            name = ctypes.create_unicode_buffer(256)
+            if self.user.GetClassNameW(child, name, 256) and name.value == "Chrome_RenderWidgetHostHWND":
+                pages.append(child)
+            return True
+        self.user.EnumChildWindows(self.w.HWND(hwnd), each, 0)
+        for page in pages:
+            self.user.SendMessageTimeoutW(page, 0x003D, 0, 1, 2, 1000, ctypes.byref(ctypes.c_size_t()))  # WM_GETOBJECT
+            found = ctypes.POINTER(self.IAccessible)()
+            try:
+                if self.oleacc.AccessibleObjectFromWindow(page, 0xFFFFFFFC, ctypes.byref(self.IAccessible._iid_),
+                                                          ctypes.byref(found)) == 0 and found:
+                    found.accName(0)
+            except (self.com_error, ValueError):
+                pass
+        return len(pages)
+
     def view(self, hwnd):
-        """The page shown in this window. An empty View while Chrome is still building it."""
+        """The page shown in this window. Few or no nodes while Chrome is still building it."""
         try:
             root = self.uia.ElementFromHandle(hwnd)
             documents = self._all(root, 50030)
-            page = next((d for d in documents if d.value.lower().startswith(("http://", "https://"))), None)
-            url = page.value if page else ""
-            if page is None:
-                page = documents[0] if documents else None
-                # The address bar, for a Chrome that does not give the page's address.
-                url = next((e.value for e in self._all(root, 50004) if re.match(r"^\S+\.\S+$", e.value)), "")
-            if page is None:
-                return View(url=url, title=self.title(hwnd))
-            return View(url=url, title=self.title(hwnd), nodes=tuple(self._all(page.element, scope=SUBTREE)))
-        except (self.com_error, ValueError):  # the page changed while it was read
-            return View(title=self.title(hwnd) if self.alive(hwnd) else "")
+            pages = [d for d in documents if d.value.lower().startswith(("http://", "https://"))]
+            bar = "" if len(pages) == 1 else self._address_bar(root)
+            if len(pages) > 1:  # a side panel or a frame has its own page: the one in the address bar counts
+                site = (urlsplit(bar if "://" in bar else f"https://{bar}").hostname or "").removeprefix("www.")
+                pages.sort(key=lambda d: (urlsplit(d.value).hostname or "").removeprefix("www.") != site)
+            if pages:
+                url, pages = pages[0].value, pages[:1]
+            else:  # a Chrome that does not give the page's address; its own chrome:// pages are never the page
+                url, pages = bar, [d for d in documents if not re.match(r"[a-z-]+:", d.value, re.I)]
+            nodes = tuple(n for d in pages for n in self._all(d.element, scope=SUBTREE))
+            note = f"{len(nodes)} things read on the page, {len(documents)} documents in the window"
+        except (self.com_error, ValueError) as e:  # the page changed while it was read
+            url, nodes, note = "", (), f"the page could not be read ({' '.join(str(e).split())[:120]})"
+        if len(nodes) < FEW and self.alive(hwnd):
+            note += f", asked {self.wake(hwnd)} page windows for more"
+        return View(url=url, title=self.title(hwnd) if self.alive(hwnd) else "", nodes=nodes, note=note)
+
+    def _address_bar(self, root):
+        boxes = [e for e in self._all(root, 50004) if re.match(r"^[^\s@]+\.[^\s@]+$", e.value)]
+        boxes.sort(key=lambda e: "address" not in e.name.lower())
+        return boxes[0].value if boxes else ""
 
     def press(self, node, hwnd, mouse=False):
         api = self.api
@@ -287,7 +333,7 @@ class OwnChrome:
         if self.desktop.locked():
             raise PortalError("The laptop's screen is locked. Unlock it, then click Fetch again.")
         earlier, before = self.hwnd, set(self.desktop.windows())
-        # The accessibility switch only counts when this starts Chrome; a Chrome that is open turns it on when asked.
+        # The accessibility switch only counts when this starts Chrome; a Chrome that is open is asked (Desktop.wake).
         self.popen([self.exe, f"--profile-directory={self.profile}", "--force-renderer-accessibility", "--new-window",
                     url], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                    creationflags=getattr(subprocess, "DETACHED_PROCESS", 0))

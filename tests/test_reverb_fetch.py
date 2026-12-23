@@ -45,6 +45,9 @@ class Page:
         if text:
             return View(rp.ORDERS_URL, "Reverb", (Node("text", text),))
         nodes = [Node("document", "My orders", rp.ORDERS_URL), Node("text", "342 Orders")]
+        if self.state == "shell":  # Chrome gives only the outer shell of the page
+            return View(rp.ORDERS_URL, "My orders", tuple(nodes[:1]), "1 things read on the page")
+        nodes += [Node("button", "Message Buyer"), Node("text", "Quantity: 1")] * 5
         if self.shop:
             nodes += [Node("link", "My shop", f"https://reverb.com/shop/{self.shop}")] * 2
         if not self.no_export:
@@ -190,14 +193,16 @@ def test_human_check_is_left_to_the_person(laptop):
 
 def test_a_slow_page_is_opened_once_more(laptop):
     assert fetch(laptop, Page(states=["loading", "open"])).exists()
-    with pytest.raises(PortalError, match="page shown was empty"):
-        fetch(laptop, Page(states=["loading"]))
+    for state in ("loading", "shell"):
+        with pytest.raises(PortalError, match="does not let the bot see.*Close all Chrome windows"):
+            fetch(laptop, Page(states=[state]))
+    assert fetch(laptop, Page(states=["shell", "open"])).exists()
 
 
 def test_no_export_button_and_no_download(laptop, capsys):
-    with pytest.raises(PortalError, match="Export button was not found"):
-        fetch(laptop, Page(no_export=True))
-    assert "Buttons: none" in capsys.readouterr().out
+    with pytest.raises(PortalError, match="Export button was not found.*reverb.com/my/selling/orders"):
+        fetch(laptop, Page(no_export=True, shop=""))
+    assert "13 things read on the page. Buttons: Message Buyer" in capsys.readouterr().out
     with pytest.raises(PortalError, match="No Reverb orders file came"):
         fetch(laptop, Page(download=None))
 
