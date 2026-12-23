@@ -1,0 +1,26 @@
+OrderHarvest — Etsy Order CSV Exporter (Chrome Extension)
+=========================================================
+
+ENGLISH INSTALLATION GUIDE
+1. Unzip this folder somewhere safe on your computer (e.g. Documents/OrderHarvest).
+2. Open Google Chrome and go to: chrome://extensions
+3. Turn ON "Developer mode" (top-right switch).
+4. Click "Load unpacked" and select the unzipped OrderHarvest folder.
+5. Sign in to Etsy and open: https://www.etsy.com/your/orders/sold
+6. Click the OrderHarvest icon in your Chrome toolbar and press "Extract Orders & Download CSV".
+
+ROMAN URDU INSTALLATION GUIDE (Urdu)
+1. Is ZIP file ko apne computer par extract/unzip kar lein.
+2. Google Chrome mein ja kar address bar mein likhein: chrome://extensions
+3. Top-right corner par "Developer mode" ko ON karein.
+4. "Load unpacked" button par click karein aur unzip kiya hua folder select karein.
+5. Etsy Seller account login karein aur Orders page kholein: https://www.etsy.com/your/orders/sold
+6. Chrome toolbar mein OrderHarvest extension par click karein aur "Extract Orders & Download CSV" dabayein — aapki CSV file download ho jayegi!
+
+
+VERSION 1.1.0 (SellerPilot)
+- A button on the Etsy orders page: "SellerPilot: download open orders". The fetch bot presses it; you can too.
+- The file goes straight to Downloads. Only open orders. Orders are opened one after the other, with pauses.
+- An address with an apartment line and no country is read correctly. An order without a full address, SKU or price is
+  left out of the file, and the line next to the button names it.
+- Fetch laptops load it from %USERPROFILE%\SellerPilotFetchBot\app\etsy-extension.

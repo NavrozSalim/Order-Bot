@@ -1,0 +1,184 @@
+"""Fetch on a fetch laptop: the shop's open Etsy orders, with the owner's Chrome extension.
+
+Etsy gives this shop no orders file, so the extension in ``etsy-extension`` reads the orders page
+(https://www.etsy.com/your/orders/sold) and saves a CSV in Downloads. The bot opens that page in the laptop's normal
+Chrome (``own_chrome.py``), presses the extension's button by its name, reads the line next to it until it is done,
+and takes the file.
+
+The extension is loaded once by hand in the Chrome profile that is signed in to Etsy; Chrome does not let a program do
+that. The bot never types a password and never solves a captcha: it beeps, tells the web app and waits for the person.
+"""
+import functools
+import re
+import time
+from pathlib import Path
+
+from .attention import wait_for_human
+from .browser import ROOT
+from .own_chrome import FEW, OwnChrome
+from .portal import PortalError
+from .reverb_portal import _address, _wait_for, is_orders_file, laptop_config
+
+ORDERS_URL = "https://www.etsy.com/your/orders/sold"
+BUTTON = re.compile(r"^\s*SellerPilot: download open orders\s*$", re.I)       # etsy-extension/page-button.js
+LINE = re.compile(r"^\s*SellerPilot (ready|working|done|problem): (.*)$", re.I | re.S)
+READY_SECONDS = 45
+START_SECONDS = 20          # the button answers at once; an older page may need a second press
+READ_MINUTES = 30           # orders are opened one after the other, with pauses
+SILENT_MINUTES = 4          # the line next to the button changes with every order
+FILE_COLUMNS = frozenset({"order id", "ship by date", "street address", "zip code", "sku"})
+SIGN_IN_PARTS = ("/signin", "/sign-in", "/join", "/login")
+SIGNED_IN_PATH = re.compile(r"^/(your(/.*)?)?$", re.I)
+EXTENSION_FOLDER = "etsy-extension"
+
+PROBLEMS = {
+    "signed out": "Sign-in needed: Etsy is signed out",
+    "human check": "Etsy asks to check that you are human",
+}
+
+
+def extension_folder(root=ROOT):
+    return Path(root) / EXTENSION_FOLDER
+
+
+def etsy_chrome(root=ROOT, **options):
+    """The normal Chrome of this laptop, in the profile that is signed in to the Etsy shop."""
+    cfg = laptop_config(root)
+    profile = str(cfg.get("etsy_chrome_profile") or "").strip()
+    if not profile:
+        raise PortalError("Etsy is not set up on this laptop yet. Run the setup file again and pick the Chrome profile "
+                          "that is signed in to the Etsy shop.")
+    return OwnChrome(profile, chrome_path=str(cfg.get("chrome_path") or ""), **options)
+
+
+def page_state(view):
+    """'loading', 'signed out', 'human check' or 'open' for what the page shows."""
+    at = _address(view)
+    host, path = (at.hostname or "").lower(), at.path.lower()
+    if not host:
+        return "loading"
+    if host != "etsy.com" and not host.endswith(".etsy.com"):
+        return "signed out"  # Google, Apple or Facebook, in the middle of a sign-in
+    if any(p in path for p in SIGN_IN_PARTS):
+        return "signed out"
+    if not view.nodes:
+        return "loading"
+    if re.search(r"verify (?:that )?you(?:'|\u2019)?(?: a)?re (?:a )?human|are you (?:a )?human|verification required|"
+                 r"slide (?:right )?to (?:secure|complete)|not a robot|unusual activity from your", view.text, re.I):
+        return "human check"
+    return "open"
+
+
+def past_the_problem(view):
+    return page_state(view) == "open" and bool(SIGNED_IN_PATH.match(_address(view).path or "/"))
+
+
+def button_in(view):
+    return view.find(BUTTON, "button")
+
+
+def line_in(view):
+    """(state, text) of the line next to the button; ('', '') when the page does not show it."""
+    for node in view.nodes:
+        found = LINE.match(node.name)
+        if found:
+            return found[1].lower(), " ".join(found[2].split())
+    return "", ""
+
+
+def no_button(view, root=ROOT):
+    """What to tell the person when the page is open and the extension's button is not on it."""
+    if len(view.nodes) < FEW:
+        return ("Etsy is open on the laptop, but Chrome does not let the bot see what is on the page. Close all Chrome "
+                "windows on the laptop once, then try again.")
+    return ("The orders extension is not in this Chrome profile yet. In Chrome open chrome://extensions, switch on "
+            f"Developer mode, click Load unpacked and choose the folder {extension_folder(root)}. Then try again.")
+
+
+def open_orders_page(page, root=ROOT):
+    """Open the orders page and return (the extension's button, the page). Waits for the person when Etsy asks."""
+    asked = reloads = 0
+    page.open(ORDERS_URL)
+    while True:
+        button, view = _wait_for(page, button_in, READY_SECONDS, page_state)
+        state = page_state(view)
+        if button is not None and state == "open":
+            return button, view
+        if state in ("open", "loading"):
+            if reloads:
+                raise PortalError(no_button(view, root))
+            reloads += 1
+        else:
+            asked += 1
+            problem = PROBLEMS[state]
+            if asked > 3 or not wait_for_human(page, problem, lambda: not past_the_problem(page.look())):
+                raise PortalError(f"{problem}. Nothing was fetched. Finish it in Chrome on the laptop, then click Fetch "
+                                  "again.")
+        page.open(ORDERS_URL)
+
+
+def save_orders(page, button, dest_dir):
+    """Press the button and wait for the file. Returns (path, what the extension said about it)."""
+    if page.asks_where_to_save():
+        raise PortalError("Chrome on the laptop asks where to save each file, so the bot cannot download. In Chrome: "
+                          "Settings, Downloads, switch off 'Ask where to save each file before downloading'. "
+                          "Then click Fetch again.")
+    page.bring_to_front()  # Chrome slows a page down that is covered by another window
+    wanted = functools.partial(is_orders_file, columns=FILE_COLUMNS)
+    before = page.files()
+    for mouse in (False, True):
+        page.press(button, mouse)
+        started, view = _wait_for(page, lambda v: line_in(v)[0] in ("working", "done", "problem") or None, START_SECONDS,
+                                  page_state)
+        if started or page_state(view) != "open":
+            break
+    else:
+        raise PortalError("The orders extension on the Etsy page did not start. Click Fetch again.")
+    said, silent = "", 0
+    for _ in range(READ_MINUTES * 60 // 3):
+        view = page.look()
+        state, text = line_in(view)
+        if page_state(view) in PROBLEMS:
+            raise PortalError(f"{PROBLEMS[page_state(view)]}. It came while the orders were read, so nothing was fetched. "
+                              "Finish it in Chrome on the laptop, then click Fetch again.")
+        if state == "ready":
+            raise PortalError("The Etsy page loaded again while the orders were read, so nothing was fetched. Leave the "
+                              "bot's Chrome window alone during a Fetch, then click Fetch again.")
+        if state == "problem":
+            raise PortalError(f"The orders extension stopped: {text} Nothing was fetched.")
+        if text and text != said:
+            print(f"[etsy] {text}", flush=True)
+            said, silent = text, 0
+        silent += 1
+        path = page.take_download(before, wanted, dest_dir, 3 if state != "done" else 30)
+        if path is not None:
+            state, text = line_in(page.look())  # the line is written a moment after the file
+            return path, text if state == "done" else ""
+        if state == "done":
+            raise PortalError("The extension saved the Etsy orders, but no file came in Downloads. Click Fetch again.")
+        if silent > SILENT_MINUTES * 60 // 3:
+            raise PortalError(f"The orders extension stopped answering ({said or 'no message'}). Click Fetch again.")
+    raise PortalError(f"The Etsy orders were not read within {READ_MINUTES} minutes. Click Fetch again.")
+
+
+def fetch_etsy_file(dest_dir, root=ROOT, chrome=etsy_chrome):
+    """Open Etsy in the laptop's normal Chrome and take the open orders. Returns (the file's path, a note)."""
+    dest_dir = Path(dest_dir)
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    started = time.monotonic()
+    page = chrome(root)
+    try:
+        button, _ = open_orders_page(page, root)
+        path, note = save_orders(page, button, dest_dir)
+    except PortalError:
+        raise
+    except Exception as e:
+        raise PortalError(f"The Etsy fetch stopped: {type(e).__name__}: {' '.join(str(e).split())[:250]}") from None
+    finally:
+        try:
+            page.close()
+        except Exception:
+            pass
+    print(f"[etsy] orders file saved in {int(time.monotonic() - started)} s", flush=True)
+    left_out = re.search(r"Left out .*", note)
+    return path, left_out[0] if left_out else ""

@@ -4,6 +4,9 @@
     python laptop_setup.py profiles            the Chrome profiles on this laptop, as JSON
     python laptop_setup.py use "Profile 4"     the bot works in this profile of the normal Chrome
     python laptop_setup.py sign-in             open Reverb in that profile and wait until it is signed in
+    python laptop_setup.py use-etsy "Default"  the profile that is signed in to the account's Etsy shop
+    python laptop_setup.py no-etsy             this laptop does not fetch Etsy orders
+    python laptop_setup.py etsy-check          open Etsy's orders page and look for the orders extension
 """
 import json
 import os
@@ -11,11 +14,13 @@ import sys
 from pathlib import Path
 
 import copy_profiles
+from core import etsy_portal as etsy
 from core import reverb_portal as reverb
 from core.browser import ROOT
 
 SIGN_IN_MINUTES = 30
 NO_EXPORT = 2       # exit code of "sign-in": Reverb is open, but the bot does not find its Export button
+NO_EXTENSION = 3    # exit code of "etsy-check": Etsy is open and signed in, but the extension's button is not there
 
 
 def read_config(root=ROOT):
@@ -39,7 +44,7 @@ def configure(root=ROOT, env=os.environ):
         raise SystemExit("Start setup with the file you downloaded from the app (Orders, Fetch laptops).")
     cfg = read_config(root)
     if cfg.get("account") != account:  # another account on this laptop: its own profile and shop
-        for key in ("chrome_profile", "chrome_profile_name"):
+        for key in ("chrome_profile", "chrome_profile_name", "etsy_chrome_profile", "etsy_chrome_profile_name"):
             cfg.pop(key, None)
         forget_shop(root)
     cfg.update(server=server.rstrip("/"), token=token, account=account, fetch_only=True, auto_update=True,
@@ -62,12 +67,70 @@ def chrome_profiles(src=None):
              "email": str(info.get(n, {}).get("user_name") or "")} for n in names]
 
 
-def use_profile(folder, root=ROOT, src=None):
-    """The bot works in this profile of the normal Chrome. Nothing in Chrome is copied or changed."""
+def _profile(folder, src=None):
     found = next((p for p in chrome_profiles(src) if p["folder"] == folder), None)
     if found is None:
         raise SystemExit(f"Chrome profile {folder!r} was not found on this laptop. Open Chrome once, then run the "
                          "setup file again.")
+    return found
+
+
+def use_etsy_profile(folder, root=ROOT, src=None):
+    """The profile that is signed in to the Etsy shop: often another one than Reverb's. Blank: no Etsy here."""
+    cfg = read_config(root)
+    if folder:
+        cfg.update(etsy_chrome_profile=folder, etsy_chrome_profile_name=_profile(folder, src)["name"])
+        print(f"Etsy: the bot uses the Chrome profile {cfg['etsy_chrome_profile_name']} ({folder}).")
+    else:
+        cfg.pop("etsy_chrome_profile", None)
+        cfg.pop("etsy_chrome_profile_name", None)
+    write_config(cfg, root)
+    return 0
+
+
+def etsy_check(root=ROOT, chrome=etsy.etsy_chrome, say=print, minutes=SIGN_IN_MINUTES):
+    """Open Etsy's orders page in the chosen profile. 0: signed in and the extension's button is there.
+    NO_EXTENSION: signed in, the button is missing. Waits while the person signs in or does Etsy's check."""
+    cfg = read_config(root)
+    account = cfg.get("account") or "this account"
+    say(f"Etsy opens now in Chrome, profile {cfg.get('etsy_chrome_profile_name') or '?'}. "
+        f"If it asks, sign in to the {account} Etsy shop.")
+    page = None
+    try:
+        page = chrome(root)
+        page.open(etsy.ORDERS_URL)
+        said, idle = "", 0
+        for _ in range(0, int(minutes * 60), 2):
+            page.wait_for_timeout(2000)
+            view = page.look()
+            state = etsy.page_state(view)
+            if state in etsy.PROBLEMS:
+                idle = 0
+                if state != said:
+                    say(f"  {etsy.PROBLEMS[state]}. Finish it in the Chrome window; setup goes on by itself.")
+                    said = state
+            elif state == "open" and etsy.button_in(view) is not None:
+                say("  Signed in to Etsy, and the orders extension is there. This Etsy window closes now.")
+                return 0
+            elif state == "loading" or etsy.past_the_problem(view):
+                idle += 1
+                if idle == 25:
+                    say(f"  {etsy.no_button(view, root)}")
+                    return NO_EXTENSION
+                if idle == 12:
+                    page.open(etsy.ORDERS_URL)
+        say(f"  Etsy was not signed in within {minutes} minutes.")
+    except etsy.PortalError as e:
+        say(f"  {e}")
+    finally:
+        if page is not None:
+            page.close()
+    return 1
+
+
+def use_profile(folder, root=ROOT, src=None):
+    """The bot works in this profile of the normal Chrome. Nothing in Chrome is copied or changed."""
+    found = _profile(folder, src)
     cfg = read_config(root)
     if cfg.get("chrome_profile") != folder:
         forget_shop(root)
@@ -138,6 +201,12 @@ def main(argv=None):
         return use_profile(args[1])
     if args == ["sign-in"]:
         return sign_in()
+    if len(args) == 2 and args[0] == "use-etsy":
+        return use_etsy_profile(args[1])
+    if args == ["no-etsy"]:
+        return use_etsy_profile("")
+    if args == ["etsy-check"]:
+        return etsy_check()
     raise SystemExit(__doc__)
 
 

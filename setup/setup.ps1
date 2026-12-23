@@ -18,7 +18,7 @@ $pythonHash = 'DCE409744B088F94C6E37BA41F8100C384C27E029E843237364C602D30D475E5'
 $chromeUrl = 'https://dl.google.com/chrome/install/latest/chrome_installer.exe'
 $vcUrl = 'https://aka.ms/vs/17/release/vc_redist.x64.exe'
 
-function Write-Step($number, $text) { Write-Host ''; Write-Host " [$number of 6] $text" -ForegroundColor Cyan }
+function Write-Step($number, $text) { Write-Host ''; Write-Host " [$number of 8] $text" -ForegroundColor Cyan }
 
 function Show-Message($text, $buttons = 'OK', $icon = 'Information') {
     $owner = New-Object System.Windows.Forms.Form -Property @{ TopMost = $true }
@@ -101,8 +101,8 @@ function Get-ChromeProfiles {
     return @((& $python laptop_setup.py profiles | Out-String | ConvertFrom-Json) | ForEach-Object { $_ })
 }
 
-function Select-ChromeProfile {
-    # Returns the folder of a profile of the normal Chrome, or $null when the window was closed.
+function Select-ChromeProfile($shop, $chosen, $skip) {
+    # Returns the folder of a profile of the normal Chrome, or $null when the window was closed or $skip was clicked.
     $found = @(Get-ChromeProfiles)
     if ($found.Count -eq 0) {
         # Chrome makes its first profile when it starts for the first time.
@@ -116,7 +116,7 @@ function Select-ChromeProfile {
         Font = (New-Object System.Drawing.Font 'Segoe UI', 10)
     }
     $label = New-Object System.Windows.Forms.Label -Property @{
-        Text = "Which Chrome profile is signed in to the $account Reverb shop?`nThe bot opens Reverb in it when you click Fetch."
+        Text = "Which Chrome profile is signed in to the $account $shop shop?`nThe bot opens $shop in it when you click Fetch."
         Location = '16,10'; Size = '488,44'
     }
     $list = New-Object System.Windows.Forms.ListBox -Property @{ Location = '16,60'; Size = '488,236' }
@@ -130,6 +130,10 @@ function Select-ChromeProfile {
     $ok = New-Object System.Windows.Forms.Button -Property @{ Text = 'Use this profile'; Location = '354,312'; Size = '150,32'; Enabled = $false; DialogResult = 'OK' }
     $list.Add_SelectedIndexChanged({ $ok.Enabled = $list.SelectedIndex -ge 0 })
     $form.Controls.AddRange(@($label, $list, $ok))
+    if ($chosen -and $folders -contains $chosen) { $list.SelectedIndex = [array]::IndexOf($folders, $chosen) }
+    if ($skip) {
+        $form.Controls.Add((New-Object System.Windows.Forms.Button -Property @{ Text = $skip; Location = '16,312'; Size = '170,32'; DialogResult = 'Cancel' }))
+    }
     $form.AcceptButton = $ok
     try {
         if ($form.ShowDialog() -ne 'OK' -or $list.SelectedIndex -lt 0) { return $null }
@@ -137,8 +141,70 @@ function Select-ChromeProfile {
     } finally { $form.Dispose() }
 }
 
+function Get-Setting($name) {
+    $file = Join-Path $app 'agent.json'
+    if (-not (Test-Path -LiteralPath $file)) { return '' }
+    return [string]((Get-Content -LiteralPath $file -Raw -Encoding UTF8 | ConvertFrom-Json).$name)
+}
+
+function Show-ExtensionGuide($folder) {
+    # Chrome lets only a person load an extension. $true: "I did it", $false: "Not now".
+    $extension = Join-Path $app 'etsy-extension'
+    Start-Process -FilePath (Find-Chrome) -ArgumentList "--profile-directory=`"$folder`"", '--new-window', 'about:blank'
+    $form = New-Object System.Windows.Forms.Form -Property @{
+        Text = $title; ClientSize = '560,370'; StartPosition = 'Manual'; Location = '20,20'; TopMost = $true
+        FormBorderStyle = 'FixedDialog'; MaximizeBox = $false; MinimizeBox = $false
+        Font = (New-Object System.Drawing.Font 'Segoe UI', 10)
+    }
+    $label = New-Object System.Windows.Forms.Label -Property @{
+        Location = '16,12'; Size = '528,190'
+        Text = "Add the orders extension to Chrome. This is needed once.`n`n" +
+            "1.  Click 'Copy the address'. In the Chrome window that just opened, paste it in the address bar and press Enter.`n" +
+            "2.  Switch on 'Developer mode' at the top right. Leave it on.`n" +
+            "3.  Click 'Load unpacked' at the top left.`n" +
+            "4.  Click 'Copy the folder' here. Paste it in the 'Folder' box and click 'Select Folder'.`n" +
+            "5.  'OrderHarvest' is now in the list. Click 'I did it'."
+    }
+    $address = New-Object System.Windows.Forms.Button -Property @{ Text = 'Copy the address'; Location = '16,214'; Size = '256,36' }
+    $address.Add_Click({ [System.Windows.Forms.Clipboard]::SetText('chrome://extensions') })
+    $path = New-Object System.Windows.Forms.Button -Property @{ Text = 'Copy the folder'; Location = '288,214'; Size = '256,36' }
+    $path.Add_Click({ [System.Windows.Forms.Clipboard]::SetText($extension) }.GetNewClosure())
+    $shown = New-Object System.Windows.Forms.TextBox -Property @{ Text = $extension; Location = '16,264'; Size = '528,26'; ReadOnly = $true }
+    $later = New-Object System.Windows.Forms.Button -Property @{ Text = 'Not now'; Location = '16,320'; Size = '120,34'; DialogResult = 'Cancel' }
+    $done = New-Object System.Windows.Forms.Button -Property @{ Text = 'I did it'; Location = '394,320'; Size = '150,34'; DialogResult = 'OK' }
+    $form.Controls.AddRange(@($label, $address, $path, $shown, $later, $done))
+    try { return $form.ShowDialog() -eq 'OK' } finally { $form.Dispose() }
+}
+
+function Test-Etsy {
+    & $python -u laptop_setup.py etsy-check | Out-Host
+    return $LASTEXITCODE
+}
+
+function Set-Etsy {
+    # Returns '' when Etsy is ready or not wanted here, else what is still to do.
+    Write-Step 7 'Chrome profile for Etsy'
+    $folder = Select-ChromeProfile 'Etsy' (Get-Setting 'etsy_chrome_profile') 'No Etsy shop here'
+    if (-not $folder) {
+        & $python laptop_setup.py no-etsy | Out-Host
+        Write-Host '  Etsy is left out on this laptop.'
+        return ''
+    }
+    & $python laptop_setup.py use-etsy $folder | Out-Host
+    if ($LASTEXITCODE -ne 0) { return 'the Chrome profile for Etsy could not be used. Run the setup file again.' }
+    Write-Step 8 'Etsy (Etsy opens in your Chrome for a moment)'
+    $result = Test-Etsy
+    for ($i = 0; $i -lt 3 -and $result -eq 3; $i++) {
+        if (-not (Show-ExtensionGuide $folder)) { break }
+        $result = Test-Etsy
+    }
+    if ($result -eq 0) { return '' }
+    if ($result -eq 3) { return 'the orders extension is not in Chrome yet. Run the setup file again to add it.' }
+    return 'Etsy is not signed in yet. Sign in to the Etsy shop in Chrome, then run the setup file again.'
+}
+
 function Set-BotProfile {
-    $folder = Select-ChromeProfile
+    $folder = Select-ChromeProfile 'Reverb' (Get-Setting 'chrome_profile')
     if (-not $folder) { throw 'No Chrome profile was chosen.' }
     & $python laptop_setup.py use $folder | Out-Host
     if ($LASTEXITCODE -ne 0) { throw 'The Chrome profile could not be used.' }
@@ -212,7 +278,11 @@ try {
     # -u: its messages show at once. Python keeps them until the end when they go through a pipe.
     & $python -u laptop_setup.py sign-in | Out-Host
     $result = $LASTEXITCODE
+    $etsyLeft = Set-Etsy
     Start-Process -FilePath $start -WorkingDirectory $root
+    if ($etsyLeft) {
+        [void](Show-Message ("Etsy is not ready: $etsyLeft`n`nThe next window tells you about Reverb.") 'OK' 'Warning')
+    }
     if ($result -eq 0) {
         [void](Show-Message ("This laptop is ready to fetch $account orders.`n`n" +
             "The bot starts by itself with Windows. Keep its window open, and do not let the laptop sleep or lock.`n`n" +

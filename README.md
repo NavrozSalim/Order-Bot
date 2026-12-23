@@ -215,7 +215,7 @@ account refer to folders on this laptop. Screenshots stay on the laptop under `w
 ## One-click fetch laptops
 
 US stores: each account (WMS, ZAK, INHA, ...) has its own laptop that only downloads the orders file. Buying stays on
-the buying laptop. A fetch laptop never gets a purchase, and the buying laptop never gets a Reverb fetch.
+the buying laptop. A fetch laptop never gets a purchase, and the buying laptop never gets a Reverb or Etsy fetch.
 
 Set one up:
 
@@ -224,12 +224,19 @@ Set one up:
    missing, and the bot, in `%USERPROFILE%\SellerPilotFetchBot`. Nothing on the laptop has to be there before.
 3. Pick the Chrome profile that is signed in to Reverb. If none is, pick one and sign in when Reverb opens. Chrome is
    not closed and nothing is copied.
+4. Pick the Chrome profile that is signed in to the account's Etsy shop (it may be another one), or "No Etsy shop here".
+   Setup then shows how to load the orders extension into that profile, once: Chrome lets only a person do that.
 
 The setup makes two desktop icons: **<account> fetch bot** (starts by itself with Windows; keep the window open and the
 laptop awake and unlocked) and **<account> Reverb sign-in** (opens Reverb in that profile, to sign in and to check it).
 
 - **What Fetch does:** `reverb.com/my/selling/orders`, Export, Orders, Download Export, then it sends the file to the
   app (`core/reverb_portal.py`). It runs only when someone clicks Fetch.
+- **Etsy:** Etsy gives no orders file, so the extension in `etsy-extension` reads `etsy.com/your/orders/sold`, opens the
+  orders that lack details one after the other, and saves the open ones as a CSV. The bot presses its button and reads
+  the line next to it (`core/etsy_portal.py`). An order without a full address, SKU or price is left out, and the
+  Orders page names it. After a change to the extension's files, Chrome uses them from its next start, or after the
+  reload arrow on chrome://extensions.
 - **Which Chrome:** the laptop's normal Chrome, in a new window that the bot closes again (`core/own_chrome.py`). It
   presses the page's buttons by name through Windows UI Automation. A copy of the profile does not work: since Chrome
   136 a separate Chrome folder cannot read the normal one's sign-ins. Chrome's setting "Ask where to save each file"

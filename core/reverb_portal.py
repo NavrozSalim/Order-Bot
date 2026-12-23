@@ -109,12 +109,12 @@ def download_button(view, export=None):
     return found[0] if found else None
 
 
-def _wait_for(page, find, seconds):
+def _wait_for(page, find, seconds, state_of=None):
     """(the element or None after ``seconds``, the page then). Stops early on a sign-in or human check page."""
     for _ in range(max(1, int(seconds))):
         view = page.look()
         found = find(view)
-        if found is not None or page_state(view) not in ("open", "loading"):
+        if found is not None or (state_of or page_state)(view) not in ("open", "loading"):
             return found, view
         page.wait_for_timeout(1000)
     return None, view
@@ -181,7 +181,7 @@ def choose_orders(page, view):
     return view
 
 
-def is_orders_file(path):
+def is_orders_file(path, columns=frozenset(FILE_COLUMNS)):
     """True for Reverb's orders file, so that nothing else in the Downloads folder is ever taken."""
     if path.suffix.lower() == ".csv":
         with open(path, encoding="utf-8-sig", errors="replace", newline="") as fh:
@@ -199,7 +199,7 @@ def is_orders_file(path):
             header = next(book.worksheets[0].iter_rows(max_row=1, values_only=True), ())
         finally:
             book.close()
-    return FILE_COLUMNS <= {str(c or "").strip().lower() for c in header}
+    return columns <= {str(c or "").strip().lower() for c in header}
 
 
 def download_export(page, export, dest_dir):

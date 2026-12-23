@@ -1,0 +1,292 @@
+"""Etsy fetch on a fetch laptop: the extension's button and the line next to it, with a stand-in page (no Chrome)."""
+import json
+import re
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+import laptop_setup
+from agent import Agent
+from core import attention
+from core import etsy_portal as ep
+from core.own_chrome import CLOSED, Node, View
+from core.portal import PortalError
+
+HEADER = "Order ID,Order Date,Ship By Date,Status,Buyer Name,Street Address,City,State,ZIP Code,Country,SKU\n"
+EXTENSION = Path(ep.__file__).parents[1] / "etsy-extension"
+DONE = "SellerPilot done: 3 open orders saved."
+
+
+class Page:
+    """Etsy's orders page. ``states``: what each opening shows. ``lines``: the extension's line after the press, one
+    per look; the file comes when the line says done."""
+
+    def __init__(self, states=("open",), lines=("SellerPilot working: looking for orders", DONE), extension=True,
+                 download="etsy-orders-2026-12-23.csv", only_mouse=False, asks=False, header=HEADER):
+        self.states, self.loads, self.lines, self.extension = list(states), 0, list(lines), extension
+        self.download, self.only_mouse, self.asks, self.header = download, only_mouse, asks, header
+        self.running, self.presses, self.closed, self.waited, self.front = False, [], False, 0, 0
+
+    state = property(lambda self: self.states[min(max(self.loads, 1), len(self.states)) - 1])
+
+    def open(self, url):
+        assert url == ep.ORDERS_URL
+        self.loads += 1
+
+    def look(self):
+        if self.state == "loading":
+            return View(title="Etsy")
+        if self.state == "signed out":
+            return View("https://www.etsy.com/signin?from_page=x", "Sign in", (Node("button", "Sign in"),))
+        if self.state == "google":
+            return View("https://accounts.google.com/v3/signin", "Sign in", (Node("text", "Choose an account"),))
+        if self.state == "human check":
+            return View(ep.ORDERS_URL, "etsy.com", (Node("text", "Verification Required"),))
+        nodes = [Node("document", "Orders", ep.ORDERS_URL)] + [Node("text", "Ship to"), Node("button", "More")] * 6
+        if self.extension:
+            line = "SellerPilot ready: open orders only"
+            if self.running:
+                line = self.lines[0]
+                if len(self.lines) > 1:
+                    self.lines.pop(0)
+            nodes += [Node("button", "SellerPilot: download open orders"), Node("text", line)]
+        return View("etsy.com/your/orders/sold", "Orders", tuple(nodes))
+
+    def press(self, node, mouse=False):
+        assert node.name == "SellerPilot: download open orders"
+        self.presses.append(mouse)
+        self.running = self.running or mouse or not self.only_mouse
+
+    def asks_where_to_save(self):
+        return self.asks
+
+    def files(self):
+        return {}
+
+    def take_download(self, before, wanted, dest_dir, seconds):
+        if self.download is None or not self.running or "done" not in self.lines[0]:
+            return None
+        path = dest_dir / self.download
+        path.write_text(self.header, encoding="utf-8-sig")
+        return path if wanted(path) else None
+
+    def wait_for_timeout(self, ms):
+        self.waited += ms
+
+    def bring_to_front(self):
+        self.front += 1
+
+    def close(self):
+        self.closed = True
+
+
+@pytest.fixture
+def laptop(tmp_path, monkeypatch):
+    (tmp_path / "agent.json").write_text(json.dumps({"account": "WMS", "chrome_profile": "Default",
+                                                     "etsy_chrome_profile": "Profile 2"}))
+    monkeypatch.setattr(attention, "wait_minutes", lambda: 1)
+    monkeypatch.setattr(attention, "_beep", lambda: None)
+    return tmp_path
+
+
+def fetch(laptop, page):
+    try:
+        return ep.fetch_etsy_file(laptop / "work", laptop, chrome=lambda root: page)
+    finally:
+        assert page.closed  # the bot's window never stays behind
+
+
+def test_presses_the_button_and_takes_the_file(laptop):
+    page = Page()
+    path, note = fetch(laptop, page)
+    assert path.name == "etsy-orders-2026-12-23.csv" and note == ""
+    assert (page.loads, page.presses, page.front) == (1, [False], 1)
+
+
+def test_left_out_orders_are_told(laptop):
+    _, note = fetch(laptop, Page(lines=[DONE + " Left out 1: 3456789012 (no ZIP code)."]))
+    assert note == "Left out 1: 3456789012 (no ZIP code)."
+
+
+def test_a_button_that_only_takes_the_mouse(laptop):
+    page = Page(only_mouse=True)
+    assert fetch(laptop, page) and page.presses == [False, True]
+    never = Page(lines=["SellerPilot ready: open orders only"])
+    with pytest.raises(PortalError, match="did not start"):
+        fetch(laptop, never)
+
+
+@pytest.mark.parametrize("lines, says", [
+    (["SellerPilot problem: open the New orders tab first."], "open the New orders tab first"),
+    (["SellerPilot working: page 1 read", "SellerPilot ready: open orders only"], "loaded again"),
+    (["SellerPilot working: reading order 2 of 9 on page 1"], "stopped answering .reading order 2 of 9"),
+])
+def test_nothing_is_fetched_when_the_extension_stops(laptop, lines, says):
+    with pytest.raises(PortalError, match=says):
+        fetch(laptop, Page(lines=lines))
+
+
+def test_no_file_or_another_file(laptop):
+    with pytest.raises(PortalError, match="no file came"):
+        fetch(laptop, Page(download=None))
+    with pytest.raises(PortalError, match="no file came"):
+        fetch(laptop, Page(header="Order ID,SKU,Buyer Name,Order Source\n"))
+
+
+def test_sign_in_and_human_check_are_left_to_the_person(laptop):
+    told = []
+    attention.set_notifier(told.append)
+    try:
+        for state, says in (("signed out", "Etsy is signed out"), ("google", "Etsy is signed out"),
+                            ("human check", "check that you are human")):
+            page = Page(states=[state])
+            with pytest.raises(PortalError, match=says):
+                fetch(laptop, page)
+            assert page.presses == [] and any(says in t for t in told)
+    finally:
+        attention.set_notifier(None)
+
+
+def test_missing_extension_says_what_to_do(laptop):
+    page = Page(extension=False)
+    with pytest.raises(PortalError, match="Load unpacked"):
+        fetch(laptop, page)
+    assert page.loads == 2 and page.presses == []
+
+
+def test_chrome_that_asks_where_to_save_is_said_before_the_press(laptop):
+    page = Page(asks=True)
+    with pytest.raises(PortalError, match="asks where to save"):
+        fetch(laptop, page)
+    assert page.presses == []
+
+
+def test_etsy_not_set_up_on_this_laptop(tmp_path):
+    (tmp_path / "agent.json").write_text(json.dumps({"account": "WMS", "chrome_profile": "Default"}))
+    with pytest.raises(PortalError, match="Run the setup file again"):
+        ep.etsy_chrome(tmp_path)
+
+
+def test_the_note_goes_to_the_app_with_the_file(tmp_path):
+    sent = []
+
+    class Http:
+        def post(self, url, headers=None, data=None, files=None, timeout=None):
+            sent.append((url, data))
+            body = {"message": "Etsy orders file: 2 order(s)."}
+            return type("R", (), {"status_code": 200, "json": lambda s: body, "raise_for_status": lambda s: None})()
+
+        def get(self, url, headers=None, params=None, timeout=None):
+            return type("R", (), {"status_code": 200, "json": lambda s: {"status": "running"}})()
+
+    def fetcher(marketplace, dest_dir, root):
+        path = Path(dest_dir) / "etsy-orders.csv"
+        path.write_text(HEADER)
+        return path, "Left out 1: 3456789012 (no SKU)."
+
+    agent = Agent({"server": "https://app.example", "token": "t", "fetch_only": True}, root=tmp_path, http=Http(),
+                  fetcher=fetcher)
+    job = {"job_id": "j1", "marketplace": "etsy", "upload_url": "/up", "complete_url": "/done", "progress_url": "/p",
+           "status_url": "/s"}
+    assert agent.run_fetch(job) == 0
+    assert ("https://app.example/up", {"note": "Left out 1: 3456789012 (no SKU)."}) in sent
+    assert not (tmp_path / "work" / "j1" / "etsy-orders.csv").exists()  # customer addresses never stay
+
+
+# ---------------------------------------------------------------- setup
+
+def test_etsy_has_its_own_profile(tmp_path):
+    src = tmp_path / "User Data"
+    for name in ("Default", "Profile 2"):
+        (src / name).mkdir(parents=True)
+    (src / "Local State").write_text(json.dumps({"profile": {"info_cache": {
+        "Default": {"name": "Your Chrome"}, "Profile 2": {"name": "etsy"}}}}))
+    env = {"SPH_SERVER": "https://app.example", "SPH_TOKEN": "tok", "SPH_ACCOUNT": "WMS"}
+    laptop_setup.configure(tmp_path, env)
+    laptop_setup.use_profile("Default", tmp_path, src)
+    laptop_setup.use_etsy_profile("Profile 2", tmp_path, src)
+    cfg = laptop_setup.configure(tmp_path, env)  # the setup file run again keeps both
+    assert (cfg["chrome_profile"], cfg["etsy_chrome_profile"], cfg["etsy_chrome_profile_name"]) == (
+        "Default", "Profile 2", "etsy")
+    with pytest.raises(SystemExit):
+        laptop_setup.use_etsy_profile("Profile 9", tmp_path, src)
+    laptop_setup.use_etsy_profile("", tmp_path, src)
+    assert "etsy_chrome_profile" not in laptop_setup.read_config(tmp_path)
+    laptop_setup.use_etsy_profile("Profile 2", tmp_path, src)
+    assert "etsy_chrome_profile" not in laptop_setup.configure(tmp_path, {**env, "SPH_ACCOUNT": "ZAK"})
+
+
+@pytest.mark.parametrize("page, code, says", [
+    (Page(), 0, "the orders extension is there"),
+    (Page(extension=False), laptop_setup.NO_EXTENSION, "Load unpacked"),
+    (Page(states=["signed out"]), 1, "not signed in within 1 minutes"),
+    (Page(states=["signed out", "open"]), 1, "Etsy is signed out"),
+])
+def test_setup_check(laptop, page, code, says):
+    said = []
+    assert laptop_setup.etsy_check(laptop, lambda root: page, said.append, minutes=1) == code
+    assert page.closed and any(says in s for s in said)
+
+
+def test_setup_script_uses_the_same_codes():
+    text = (EXTENSION.parent / "setup" / "setup.ps1").read_text(encoding="ascii")
+    assert "$python -u laptop_setup.py etsy-check" in text and f"$result -eq {laptop_setup.NO_EXTENSION}" in text
+    assert re.search(r"Join-Path \$app 'etsy-extension'", text)
+
+
+# ---------------------------------------------------------------- the extension
+
+def test_extension_and_bot_use_the_same_words():
+    js = (EXTENSION / "page-button.js").read_text(encoding="utf-8")
+    assert ep.BUTTON.match(re.search(r"const BUTTON = '(.+)';", js)[1])
+    states = set(re.findall(r"say\('(\w+)'", js))
+    assert states == {"ready", "working", "done", "problem"}
+    assert all(ep.LINE.match(f"SellerPilot {s}: x") for s in states)
+    assert "Left out" in js
+    manifest = json.loads((EXTENSION / "manifest.json").read_text(encoding="utf-8"))
+    for name in manifest["content_scripts"][0]["js"] + [manifest["background"]["service_worker"]]:
+        assert (EXTENSION / name).is_file()
+    assert ep.ORDERS_URL.startswith("https://www.etsy.com/your/orders")
+    assert "saveAs: false" in (EXTENSION / "background.js").read_text(encoding="utf-8")
+
+
+NODE = r"""
+const fs = require('fs');
+const [file, content] = ['orders-file.js', 'content.js'].map((n) => fs.readFileSync(process.argv[1] + '/' + n, 'utf8'));
+const at = (n) => content.indexOf('  function ' + n + '(');
+const cut = (a, b) => content.slice(at(a), at(b));
+const rx = (content.match(/^\s*const [A-Z_]+ = \/.*\/[a-z]*;$/gm) || []).join('\n');
+const parse = new Function(rx + '\n' + cut('isEmailLike', 'isAvatarOrNonItemMedia') +
+  cut('sanitizeBuyerName', 'resolveRelativeDate') + cut('isAddressHeading', 'getAddressBlockLines') +
+  ';return parseAddressLines')();
+const { completeOrders } = new Function(file + ';return { completeOrders }')();
+const row = (id, over) => ({ orderId: id, buyerName: 'Test Buyer', shipAddressLine1: '12 Main St', shipCity: 'Springfield',
+  shipState: 'IL', shipZip: '62704', shipCountry: '', sku: 'A1', itemTitle: 'Stand', quantity: 1, itemPrice: 5, ...over });
+const addr = (lines) => { const a = parse(['Test Buyer', ...lines], 'Test Buyer'); return [a.line1, a.city, a.state, a.zip, a.country]; };
+console.log(JSON.stringify({
+  addresses: [
+    addr(['12 Main St', 'Springfield, IL 62704', 'United States']), addr(['12 Main St', 'Springfield, IL 62704']),
+    addr(['12 Main St', 'Apt 4', 'Springfield, IL 62704', 'United States']), addr(['12 Main St', 'Apt 4', 'Springfield, IL 62704']),
+    addr(['12 Main St', 'Apt 4', 'Springfield, IL 62704-1234']),
+    addr(['12 Main St', 'Springfield, IL 62704', 'United States', 'Keyboard stand']),
+    addr(['12 Main St', 'Springfield, IL 62704', 'Keyboard stand'])],
+  orders: completeOrders([row('1'), row('2'), row('2', { sku: '' }), row('3', { shipZip: '' }), row('4', { shipState: '' }),
+    row('5', { shipCountry: 'Canada', shipState: 'ON', shipZip: 'K1A 0B1' }), row('6', { itemPrice: 0 }), row('7', { shipCity: '' }),
+    row('8', { buyerName: 'Unknown Buyer' })]),
+}));
+"""
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="needs Node to run the extension's own code")
+def test_addresses_and_incomplete_orders():
+    out = subprocess.run(["node", "-e", NODE, str(EXTENSION)], capture_output=True, text=True, check=True).stdout
+    got = json.loads(out)
+    house, flat = ["12 Main St", "Springfield", "IL", "62704"], ["12 Main St, Apt 4", "Springfield", "IL", "62704"]
+    assert got["addresses"] == [house + ["United States"], house + [""], flat + ["United States"], flat + [""],
+                                flat[:3] + ["62704-1234", ""],
+                                house + ["United States"], house + [""]]  # an item's title below is left out
+    assert [r["orderId"] for r in got["orders"]["rows"]] == ["1", "5"] and got["orders"]["orders"] == 2
+    assert got["orders"]["leftOut"] == ["2 (no SKU)", "3 (no ZIP code)", "4 (no state)", "6 (no price)", "7 (no city)",
+                                        "8 (no name)"]

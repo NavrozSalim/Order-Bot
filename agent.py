@@ -124,6 +124,9 @@ def _default_fetcher(marketplace, dest_dir, root):
     if marketplace == "reverb":  # the account's own fetch laptop, signed in to its shop
         from core.reverb_portal import fetch_reverb_file
         return fetch_reverb_file(dest_dir, root)
+    if marketplace == "etsy":  # the same laptop, with the orders extension in the Etsy profile
+        from core.etsy_portal import fetch_etsy_file
+        return fetch_etsy_file(dest_dir, root)
     from core.portal import fetch_orders_file, load_portals, portal_config
     cfg = portal_config(load_portals(Path(root) / "portals.json"), marketplace)
     return fetch_orders_file(marketplace, cfg, dest_dir)
@@ -284,9 +287,11 @@ class Agent:
                 self._cancelled(job)  # the status check also marks the laptop as seen
         threading.Thread(target=report_in, daemon=True).start()
         try:
-            path = Path(self.fetcher(job["marketplace"], work, self.root))
+            result = self.fetcher(job["marketplace"], work, self.root)
+            path, note = result if isinstance(result, tuple) else (result, "")
+            path = Path(path)
             with open(path, "rb") as fh:
-                r = self.http.post(self.url(job["upload_url"]), headers=self.headers,
+                r = self.http.post(self.url(job["upload_url"]), headers=self.headers, data={"note": note} if note else {},
                                    files={"file": (path.name, fh)}, timeout=180)
             try:
                 body = r.json()
@@ -295,7 +300,7 @@ class Agent:
             if r.status_code >= 400:
                 text = f"Upload refused: {body.get('error') or body.get('detail') or r.status_code}"
             else:
-                code, text = 0, body.get("message") or "Orders file uploaded."
+                code, text = 0, " ".join(filter(None, [body.get("message") or "Orders file uploaded.", note]))
         except Exception as e:
             text = str(e) or type(e).__name__
             self.say(f"  fetch failed: {type(e).__name__}: {text}")

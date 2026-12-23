@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>OrderHarvest</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <main class="popup-shell">
+      <header class="popup-header">
+        <div class="brand-wrap">
+          <div class="brand-mark" aria-hidden="true">
+            <span></span><span></span><span></span>
+          </div>
+          <div>
+            <h1 class="brand">OrderHarvest</h1>
+            <p class="subtitle">Etsy Seller Manager to CSV</p>
+          </div>
+        </div>
+        <span class="version">v1.0</span>
+      </header>
+
+      <div class="popup-body">
+        <section class="card">
+          <div class="field-row">
+            <label for="statusFilter">Order Status</label>
+            <select id="statusFilter">
+              <option value="all">All Visible Orders</option>
+              <option value="open">Open / Unshipped</option>
+              <option value="completed">Shipped &amp; Completed</option>
+            </select>
+          </div>
+
+          <div class="field-row">
+            <label for="delimiterSelect">CSV Separator</label>
+            <select id="delimiterSelect">
+              <option value=",">Comma ( , )</option>
+              <option value=";">Semicolon ( ; )</option>
+              <option value="	">Tab ( TSV )</option>
+            </select>
+          </div>
+
+          <div class="field-row">
+            <label for="dateFormatSelect">Date Format</label>
+            <select id="dateFormatSelect">
+              <option value="YYYY-MM-DD">YYYY-MM-DD (2026-11-16)</option>
+              <option value="DD/MM/YYYY">DD/MM/YYYY (16/11/2026)</option>
+              <option value="MM/DD/YYYY">MM/DD/YYYY (11/16/2026)</option>
+              <option value="original">Original (Etsy)</option>
+            </select>
+          </div>
+
+          <div class="divider"></div>
+
+          <div class="date-range-section">
+            <div class="date-range-header">
+              <span>Date Range <small>(optional)</small></span>
+              <button type="button" id="clearDateRangeBtn" class="clear-link-btn hidden">Clear</button>
+            </div>
+            <div class="date-range-grid">
+              <label class="date-col" for="dateFromInput">
+                <span>From</span>
+                <input type="date" id="dateFromInput" />
+              </label>
+              <label class="date-col" for="dateToInput">
+                <span>To</span>
+                <input type="date" id="dateToInput" />
+              </label>
+            </div>
+          </div>
+
+          <div class="divider"></div>
+
+          <label class="checkbox-row">
+            <input type="checkbox" id="autoClickOrders" checked />
+            <span>Click each order for Subtotal, Cart Items &amp; SKU</span>
+          </label>
+
+          <label class="checkbox-row">
+            <input type="checkbox" id="autoPaginate" checked />
+            <span>Auto-fetch next pages (up to <strong id="maxPagesLabel">10</strong> pages)</span>
+          </label>
+
+          <label class="checkbox-row">
+            <input type="checkbox" id="includeBom" checked />
+            <span>Include UTF-8 BOM for Microsoft Excel</span>
+          </label>
+        </section>
+
+        <div id="statusBox" class="status-box">
+          <div id="statusText">Open your Etsy Seller Orders page (etsy.com/your/orders/sold) and click Extract.</div>
+          <div id="progressWrap" class="progress-wrap hidden" aria-hidden="true">
+            <div id="progressFill" class="progress-fill"></div>
+          </div>
+        </div>
+
+        <button id="extractBtn" class="primary-btn">
+          Extract Orders &amp; Download CSV
+        </button>
+
+        <footer class="popup-footer">
+          <span id="colCount">19 columns active</span>
+          <a id="openOrdersLink" href="#">Open Etsy Orders &rarr;</a>
+        </footer>
+      </div>
+    </main>
+
+    <script src="config.js"></script>
+    <script src="orders-file.js"></script>
+    <script src="popup.js"></script>
+  </body>
+</html>
