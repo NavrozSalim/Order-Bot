@@ -10,7 +10,7 @@ from core.address import split_name
 from core.price import parse_price
 from core.stock import IN_STOCK_NO_NUMBER, parse_stock
 from .base import (goto, click_loc, scroll_to, type_into, Vendor, VendorError, body_text, choose_state, click_optional,
-                   click_required, fill_field, card_shown,
+                   click_required, fill_field, card_shown, listed_cards,
                    address_keys, find_required, first_visible, page_buttons, settle, wait_visible)
 
 log = logging.getLogger("orderbot")
@@ -173,8 +173,7 @@ class Amazon(Vendor):
             raise VendorError(f"store {self.store_name} pays with the card ending in {digits}, the review page shows "
                               f"{_payment_text(page)[:150]!r} and its payment 'Change' was not found; not ordered; "
                               + page_buttons(page))
-        settle(page, 2000)
-        self.guard(page)
+        self.wait_for_payment_list(page)
         self.choose_saved_card(page, digits)
         if click_optional(page, PAYMENT_CONTINUE, 6000):
             settle(page, 2000)
@@ -182,10 +181,38 @@ class Amazon(Vendor):
         if find_required(page, self.place_selectors) is None:
             raise VendorError("review page with 'Place your order' not reached after changing the card; not ordered; "
                               + page_buttons(page))
-        if not card_shown(_payment_text(page), digits):
+        if not self.review_pays_with(page, digits):
             raise VendorError(f"store {self.store_name} pays with the card ending in {digits} but the review page shows "
                               f"{_payment_text(page)[:150]!r}; not ordered")
         log.info("      review page now pays with the card ending in %s (store %s)", digits, self.store_name)
+
+    def payment_list_open(self, page):
+        """The list to choose a payment method from is showing (its own page, or a panel in the review page)."""
+        return bool(listed_cards(page)) or first_visible(page, PAYMENT_CONTINUE, 300) is not None
+
+    def wait_for_payment_list(self, page):
+        """After a click on the payment "Change": wait until Amazon has drawn the list. A click made before Amazon had
+        set the link up opens nothing, so it is clicked again when nothing opened."""
+        for attempt in range(1, PAYMENT_OPEN_TRIES + 1):
+            for _ in range(PAYMENT_OPEN_LOOKS):
+                settle(page, 1000)
+                if self.payment_list_open(page):
+                    return
+            self.guard(page)
+            if attempt == PAYMENT_OPEN_TRIES:
+                return   # choose_saved_card looks once more and says what the page shows
+            log.info("      the list of cards did not open (try %d of %d)", attempt, PAYMENT_OPEN_TRIES)
+            if not self.open_payment_change(page):
+                return   # the review page is gone: the payment page is loading
+
+    def review_pays_with(self, page, digits):
+        """True once the review page says it pays with this card. Amazon draws the new card a moment after "Use this
+        payment method". While the list is still open nothing counts: it names cards that are not the chosen one."""
+        for _ in range(REVIEW_CARD_LOOKS):
+            if not self.payment_list_open(page) and card_shown(_payment_text(page), digits):
+                return True
+            page.wait_for_timeout(1500)
+        return False
 
     def open_payment_change(self, page):
         """Click the review page's payment "Change" (not the address one). True when clicked."""
@@ -1058,6 +1085,9 @@ SHOW_MORE_ADDRESSES = _btn("Show more addresses") + ["a:has-text('Show more addr
 # The review page's payment "Change" (the address has its own Change): by id / label first, else _MARK_PAY_CHANGE_JS.
 PAYMENT_CHANGE = ["#payChangeButtonId", "a[aria-label*='payment method' i]", "button[aria-label*='payment method' i]",
                   "[data-testid*='payment' i] a:text-is('Change')", "[id*='payment' i] a:text-is('Change')"]
+
+PAYMENT_OPEN_TRIES, PAYMENT_OPEN_LOOKS = 3, 10   # clicks on "Change"; looks of about 1.5 s after each
+REVIEW_CARD_LOOKS = 20                           # of 1.5 s: the review page draws the new card
 
 # The "Change" whose own section (the parents up to one holding a second Change) talks about paying.
 _MARK_PAY_CHANGE_JS = r"""() => {

@@ -107,6 +107,7 @@ MARK_CARD_JS = r"""(digits) => {
   document.querySelectorAll('[data-orderbot-click]').forEach(e => e.removeAttribute('data-orderbot-click'));
   for (const r of document.querySelectorAll(radios)) {
     const box = document.querySelector('label[for="' + r.id + '"]') || r.closest('label') || rowOf(r);
+    if (!vis(r) && !(box && vis(box))) continue;   // in a list that is not open
     if (!re.test(label(r) + ' ' + (box ? label(box) : ''))) continue;
     if (r.checked || r.getAttribute('aria-checked') === 'true') return 'checked';
     (vis(r) ? r : box).setAttribute('data-orderbot-click', '1');
@@ -119,6 +120,37 @@ MARK_CARD_JS = r"""(digits) => {
   hit.setAttribute('data-orderbot-click', '1');
   return 'tile';
 }"""
+
+
+# The visible radios' own rows, as text: which saved cards a payment page lists.
+_CARD_ROWS_JS = r"""() => {
+  const vis = e => { const r = e.getBoundingClientRect(), s = getComputedStyle(e);
+    return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none'; };
+  const radios = 'input[type=radio], [role=radio]';
+  const rowOf = r => { let e = r; for (let i = 0; i < 6 && e.parentElement; i++) {
+    if (e.parentElement.querySelectorAll(radios).length > 1) break; e = e.parentElement; } return e; };
+  return [...document.querySelectorAll(radios)].map(r => [r, document.querySelector('label[for="' + r.id + '"]')
+      || r.closest('label') || rowOf(r)]).filter(([r, box]) => vis(r) || vis(box))
+    .map(([r, box]) => ((r.getAttribute('aria-label') || '') + ' ' + (box.innerText || '')).replace(/\s+/g, ' ').slice(0, 300));
+}"""
+_CARD_RE = re.compile(_CARD_BEFORE + r"(\d{4})\b", re.I)
+
+
+def listed_cards(page):
+    """Last 4 digits of the saved cards a payment page lists to choose from ([] when the list is not open)."""
+    try:
+        rows = page.evaluate(_CARD_ROWS_JS) or []
+        return list(dict.fromkeys(d for row in rows for d in _CARD_RE.findall(row)))
+    except Exception:
+        return []
+
+
+SHOW_MORE_CARDS = ["button:text-is('Show more')", "a:text-is('Show more')", "a:has-text('Show more payment')",
+                   "button:has-text('Show more payment')"]
+CARD_LOOK_MS = 1000
+CARD_WAIT_MS = 40000         # the saved cards can take this long to be drawn
+CARD_LISTED_WAIT_MS = 8000   # other cards are listed and this store's is not: it is not coming
+CARD_CLICKS = 3
 
 
 # Human pace: pages finish loading, then a short random pause; typing is key by key.
@@ -582,28 +614,43 @@ class Vendor:
 
     def choose_saved_card(self, page, digits):
         """Tick the saved card ending in ``digits`` on the payment page (a real click) and check it took. A card drawn
-        as a plain button (no radio, no selected state to read) counts as chosen once it was clicked."""
-        clicked = False
-        for _ in range(3):
+        as a plain button (no radio, no selected state to read) counts as chosen once it was clicked.
+
+        The shop draws its list of saved cards a while after the page or panel opens, so the card is looked for until
+        CARD_WAIT_MS is over; once other cards are listed, CARD_LISTED_WAIT_MS more is enough."""
+        clicks = opened = waited = listed_ms = 0
+        while True:
             try:
                 state = page.evaluate(MARK_CARD_JS, digits)
             except Exception:
-                state = ""
-            if state == "checked" or state == "tile" and clicked:
+                state = ""   # the page is just loading
+            if state == "checked" or state == "tile" and clicks:
                 log.info("      pay with the card ending in %s", digits)
                 return
             if state in ("marked", "tile"):
-                clicked = True
+                if clicks >= CARD_CLICKS:
+                    break
+                clicks += 1
                 click_loc(page, page.locator("[data-orderbot-click]").first)
                 settle(page, 1500)
                 continue
-            more = first_visible(page, ["button:text-is('Show more')", "a:text-is('Show more')",
-                                        "a:has-text('Show more payment')", "button:has-text('Show more payment')"], 1500)
+            more = first_visible(page, SHOW_MORE_CARDS, 1500) if opened < CARD_CLICKS else None
             if more is not None:
+                opened += 1
                 click_loc(page, more)
                 settle(page, 1000)
-        raise VendorError(f"the saved card ending in {digits} is not on the payment page (or could not be ticked); "
-                          "nothing paid; " + page_buttons(page))
+                continue
+            listed_ms = listed_ms + CARD_LOOK_MS if listed_cards(page) else 0
+            if waited >= CARD_WAIT_MS or listed_ms > CARD_LISTED_WAIT_MS:
+                break
+            if not waited:
+                log.info("      wait for the saved cards")
+            page.wait_for_timeout(CARD_LOOK_MS)
+            waited += CARD_LOOK_MS
+        cards = listed_cards(page)
+        seen = f"saved cards on the page: {', '.join(cards)}" if cards else "no saved cards were shown"
+        why = f"could not be ticked in {clicks} clicks" if clicks else "is not on the payment page"
+        raise VendorError(f"the saved card ending in {digits} {why} ({seen}); nothing paid; " + page_buttons(page))
 
     def phone_for_form(self, line):
         """What goes in the address form's phone box. US shops: the customer's ZIP code (5 digits), never the
