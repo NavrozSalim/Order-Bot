@@ -72,7 +72,7 @@ function Install-Python {
 }
 
 function Test-Libraries {
-    & $python -c 'import openpyxl, requests, playwright.sync_api'
+    & $python -c 'import comtypes.client, openpyxl, requests, playwright.sync_api'
     return $LASTEXITCODE -eq 0
 }
 
@@ -96,19 +96,30 @@ function Install-Chrome {
     if (-not (Find-Chrome)) { throw 'Chrome could not be installed. Install Chrome yourself, then run the setup file again.' }
 }
 
-function Select-ChromeProfile {
-    # Returns the profile folder, 'NEW' for an empty one, or $null when the window was closed.
+function Get-ChromeProfiles {
     # PowerShell 5.1: ConvertFrom-Json gives one array object, so it is unrolled with ForEach-Object.
-    $found = @((& $python laptop_setup.py profiles | Out-String | ConvertFrom-Json) | ForEach-Object { $_ })
+    return @((& $python laptop_setup.py profiles | Out-String | ConvertFrom-Json) | ForEach-Object { $_ })
+}
+
+function Select-ChromeProfile {
+    # Returns the folder of a profile of the normal Chrome, or $null when the window was closed.
+    $found = @(Get-ChromeProfiles)
+    if ($found.Count -eq 0) {
+        # Chrome makes its first profile when it starts for the first time.
+        Start-Process -FilePath (Find-Chrome)
+        for ($i = 0; $i -lt 15 -and $found.Count -eq 0; $i++) { Start-Sleep -Seconds 2; $found = @(Get-ChromeProfiles) }
+        if ($found.Count -eq 0) { throw 'Chrome has no profile on this laptop yet. Open Chrome once, then run the setup file again.' }
+    }
     $form = New-Object System.Windows.Forms.Form -Property @{
         Text = $title; ClientSize = '520,360'; StartPosition = 'CenterScreen'; TopMost = $true
         FormBorderStyle = 'FixedDialog'; MaximizeBox = $false; MinimizeBox = $false
         Font = (New-Object System.Drawing.Font 'Segoe UI', 10)
     }
     $label = New-Object System.Windows.Forms.Label -Property @{
-        Text = "Which Chrome profile is signed in to the $account Reverb shop?"; Location = '16,14'; Size = '488,24'
+        Text = "Which Chrome profile is signed in to the $account Reverb shop?`nThe bot opens Reverb in it when you click Fetch."
+        Location = '16,10'; Size = '488,44'
     }
-    $list = New-Object System.Windows.Forms.ListBox -Property @{ Location = '16,44'; Size = '488,250' }
+    $list = New-Object System.Windows.Forms.ListBox -Property @{ Location = '16,60'; Size = '488,236' }
     $folders = @()
     foreach ($p in $found) {
         $text = $p.name
@@ -116,8 +127,6 @@ function Select-ChromeProfile {
         [void]$list.Items.Add("$text   [$($p.folder)]")
         $folders += $p.folder
     }
-    [void]$list.Items.Add('None of these: use a new, empty profile and sign in yourself')
-    $folders += 'NEW'
     $ok = New-Object System.Windows.Forms.Button -Property @{ Text = 'Use this profile'; Location = '354,312'; Size = '150,32'; Enabled = $false; DialogResult = 'OK' }
     $list.Add_SelectedIndexChanged({ $ok.Enabled = $list.SelectedIndex -ge 0 })
     $form.Controls.AddRange(@($label, $list, $ok))
@@ -128,26 +137,11 @@ function Select-ChromeProfile {
     } finally { $form.Dispose() }
 }
 
-function Close-Chrome {
-    $answer = Show-Message ("Chrome must be closed for a minute so the bot can make its own copy of the profile.`n`n" +
-        "Finish what is open in Chrome. This also closes a Chrome window that another bot is using.`n`n" +
-        'Click OK and setup closes Chrome.') 'OKCancel' 'Warning'
-    if ($answer -ne 'OK') { throw 'Chrome was not closed, so the profile could not be copied.' }
-    & taskkill.exe /IM chrome.exe | Out-Null
-    for ($i = 0; $i -lt 10 -and (Get-Process chrome -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Seconds 1 }
-    if (Get-Process chrome -ErrorAction SilentlyContinue) { & taskkill.exe /F /IM chrome.exe | Out-Null; Start-Sleep -Seconds 2 }
-}
-
 function Set-BotProfile {
     $folder = Select-ChromeProfile
     if (-not $folder) { throw 'No Chrome profile was chosen.' }
-    for ($try = 0; $try -lt 3; $try++) {
-        & $python laptop_setup.py use $folder | Out-Host
-        if ($LASTEXITCODE -eq 0) { return }
-        if ($LASTEXITCODE -ne 3) { throw 'The Chrome profile could not be copied.' }
-        Close-Chrome
-    }
-    throw 'Chrome keeps opening by itself. Close it (also next to the clock), then run the setup file again.'
+    & $python laptop_setup.py use $folder | Out-Host
+    if ($LASTEXITCODE -ne 0) { throw 'The Chrome profile could not be used.' }
 }
 
 function Set-BatchFile($path, $text) {
@@ -214,13 +208,13 @@ try {
     Write-Step 5 'Chrome profile'
     Set-BotProfile
     $start = Add-Shortcuts
-    Write-Step 6 'Reverb sign-in'
+    Write-Step 6 'Reverb sign-in (Reverb opens in your Chrome for a moment)'
     & $python laptop_setup.py sign-in | Out-Host
     $signedIn = $LASTEXITCODE -eq 0
     Start-Process -FilePath $start -WorkingDirectory $root
     if ($signedIn) {
         [void](Show-Message ("This laptop is ready to fetch $account orders.`n`n" +
-            "The bot starts by itself with Windows. Keep its window open and do not let the laptop sleep.`n`n" +
+            "The bot starts by itself with Windows. Keep its window open, and do not let the laptop sleep or lock.`n`n" +
             "In the app, open the $account store on the Orders page and click Fetch."))
     } else {
         [void](Show-Message ("The bot is installed, but Reverb is not signed in yet.`n`n" +

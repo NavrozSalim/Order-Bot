@@ -222,21 +222,25 @@ Set one up:
 1. In the app: Orders, **Fetch laptops**, **Download setup** next to the account.
 2. Copy the file to that laptop and double-click it. It installs its own Python, the libraries, Chrome if it is
    missing, and the bot, in `%USERPROFILE%\SellerPilotFetchBot`. Nothing on the laptop has to be there before.
-3. Pick the Chrome profile that is signed in to Reverb (close Chrome when it asks), or sign in once in the window
-   that opens. The bot works on its own copy of the profile.
+3. Pick the Chrome profile that is signed in to Reverb. If none is, pick one and sign in when Reverb opens. Chrome is
+   not closed and nothing is copied.
 
 The setup makes two desktop icons: **<account> fetch bot** (starts by itself with Windows; keep the window open and the
-laptop awake) and **<account> Reverb sign-in** (when Reverb has signed the bot out).
+laptop awake and unlocked) and **<account> Reverb sign-in** (opens Reverb in that profile, to sign in and to check it).
 
 - **What Fetch does:** `reverb.com/my/selling/orders`, Export, Orders, Download Export, then it sends the file to the
   app (`core/reverb_portal.py`). It runs only when someone clicks Fetch.
+- **Which Chrome:** the laptop's normal Chrome, in a new window that the bot closes again (`core/own_chrome.py`). It
+  presses the page's buttons by name through Windows UI Automation. A copy of the profile does not work: since Chrome
+  136 a separate Chrome folder cannot read the normal one's sign-ins. Chrome's setting "Ask where to save each file"
+  must be off.
 - **Sign-in page, "are you human", "please wait":** the bot beeps and waits for a person (`human_wait_minutes`). It
   never solves a check or types a password.
 - **Wrong shop:** the first sign-in is remembered in `shop.json`; another shop stops the fetch. The app also refuses a
   file whose orders belong to another store.
 - **Updates:** the app hands out the newest `main` of this repo, and the laptop installs it when it is idle
-  (`laptop_update.py`). So a push to `main` reaches every fetch laptop by itself. `agent.json`, `shop.json`, the Chrome
-  profile and the logs are kept.
+  (`laptop_update.py`). So a push to `main` reaches every fetch laptop by itself. `agent.json`, `shop.json` and the
+  logs are kept.
 - **New laptop for an account:** download a new setup file. The old laptop stops working at once.
 
 ## Auto Purchasing (web app Orders page)

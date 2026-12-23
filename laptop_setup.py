@@ -2,10 +2,8 @@
 
     python laptop_setup.py configure           write agent.json (server, token and account from the setup file)
     python laptop_setup.py profiles            the Chrome profiles on this laptop, as JSON
-    python laptop_setup.py use "Profile 4"     let the bot work with a copy of this profile ("NEW": an empty one)
-    python laptop_setup.py sign-in             open Reverb in the bot's Chrome and wait until it is signed in
-
-Exit code 3 of "use": Chrome must be closed first. Your own Chrome profiles are only read, never changed.
+    python laptop_setup.py use "Profile 4"     the bot works in this profile of the normal Chrome
+    python laptop_setup.py sign-in             open Reverb in that profile and wait until it is signed in
 """
 import json
 import os
@@ -14,11 +12,8 @@ from pathlib import Path
 
 import copy_profiles
 from core import reverb_portal as reverb
-from core.browser import ROOT, BrowserSession
+from core.browser import ROOT
 
-CHROME_OPEN = 3
-NEW_PROFILE = "NEW"
-NEW_FOLDER = "Fetch"
 SIGN_IN_MINUTES = 30
 
 
@@ -66,70 +61,61 @@ def chrome_profiles(src=None):
              "email": str(info.get(n, {}).get("user_name") or "")} for n in names]
 
 
-def use_profile(folder, root=ROOT, src=None, chrome_running=copy_profiles.chrome_running):
-    """Copy the chosen profile for the bot (once; a copy that exists is kept with its sign-in). Returns the exit code."""
-    root = Path(root)
-    name = "New profile"
-    if folder == NEW_PROFILE:
-        folder = NEW_FOLDER
-        (root / "chrome-profiles" / folder).mkdir(parents=True, exist_ok=True)
-    else:
-        found = next((p for p in chrome_profiles(src) if p["folder"] == folder), None)
-        if found is None:
-            raise SystemExit(f"Chrome profile {folder!r} was not found on this laptop.")
-        name = found["name"]
-        target = root / "chrome-profiles" / folder
-        if not (target / "Default").is_dir():
-            if chrome_running():
-                return CHROME_OPEN
-            # Into a side folder first: a copy that was cut off must not look like a finished one.
-            side = root / "chrome-profiles" / "_copying"
-            copy_profiles.copy_profile(folder, src, side)
-            (side / folder).replace(target)
+def use_profile(folder, root=ROOT, src=None):
+    """The bot works in this profile of the normal Chrome. Nothing in Chrome is copied or changed."""
+    found = next((p for p in chrome_profiles(src) if p["folder"] == folder), None)
+    if found is None:
+        raise SystemExit(f"Chrome profile {folder!r} was not found on this laptop. Open Chrome once, then run the "
+                         "setup file again.")
     cfg = read_config(root)
     if cfg.get("chrome_profile") != folder:
         forget_shop(root)
-    cfg.update(chrome_profile=folder, chrome_profile_name=name)
+    cfg.update(chrome_profile=folder, chrome_profile_name=found["name"])
     write_config(cfg, root)
-    print(f"The bot uses the Chrome profile {name} ({folder}).")
+    print(f"The bot uses the Chrome profile {found['name']} ({folder}).")
     return 0
 
 
-def sign_in(root=ROOT, session_factory=BrowserSession, say=print, minutes=SIGN_IN_MINUTES):
-    """Open Reverb's orders page in the bot's Chrome and wait until the person is signed in. 0 when it is."""
-    account = reverb.laptop_config(root).get("account") or "this account"
-    say(f"Reverb opens now in the bot's Chrome. If it asks, sign in to the {account} shop and tick 'Remember me'.")
-    said = ""
-    with session_factory(reverb.reverb_account(root)) as session:
-        page = session.new_page()
-        page.goto(reverb.ORDERS_URL, wait_until="domcontentloaded")
-        for second in range(0, int(minutes * 60), 2):
-            try:
-                page.wait_for_timeout(2000)
-                state = reverb.page_state(page)
-                if state != "open":
-                    if state != said:
-                        say(f"  {reverb.PROBLEMS[state]}. Finish it in the Chrome window; setup goes on by itself.")
-                        said = state
-                    continue
-                if reverb.export_button(page) is not None:
-                    shop, known = reverb.read_shop(page), reverb.saved_shop(root)
-                    if shop and known and shop != known:
-                        say(f"  This is the shop '{shop}', but this laptop was set up for '{known}'. Sign out of Reverb "
-                            "and sign in to the right shop, or run the setup file again and pick another profile.")
-                        return 1
-                    if shop:
-                        reverb.save_shop(shop, root)
-                    session.save_cookies()
-                    say(f"  Signed in to Reverb{f' as the shop {shop}' if shop else ''}. This Chrome window closes now.")
-                    return 0
-                if second and second % 20 == 0:  # signed in, but Reverb went to another page
-                    page.goto(reverb.ORDERS_URL, wait_until="domcontentloaded")
-            except Exception as e:
-                if "closed" in str(e).lower():
-                    say("  The Chrome window was closed before Reverb was signed in.")
+def sign_in(root=ROOT, chrome=reverb.reverb_chrome, say=print, minutes=SIGN_IN_MINUTES):
+    """Open Reverb's orders page in the normal Chrome and wait until the person is signed in. 0 when it is."""
+    cfg = reverb.laptop_config(root)
+    account = cfg.get("account") or "this account"
+    say(f"Reverb opens now in Chrome, profile {cfg.get('chrome_profile_name') or cfg.get('chrome_profile') or '?'}. "
+        f"If it asks, sign in to the {account} shop and tick 'Remember me'.")
+    page = None
+    try:
+        page = chrome(root)
+        page.open(reverb.ORDERS_URL)
+        said, idle = "", 0
+        for _ in range(0, int(minutes * 60), 2):
+            page.wait_for_timeout(2000)
+            view = page.look()
+            state = reverb.page_state(view)
+            if state in reverb.PROBLEMS:
+                idle = 0
+                if state != said:
+                    say(f"  {reverb.PROBLEMS[state]}. Finish it in the Chrome window; setup goes on by itself.")
+                    said = state
+            elif state == "open" and reverb.export_button(view) is not None:
+                shop, known = reverb.read_shop(view), reverb.saved_shop(root)
+                if shop and known and shop != known:
+                    say(f"  This is the shop '{shop}', but this laptop was set up for '{known}'. Sign out of Reverb "
+                        "and sign in to the right shop, or run the setup file again and pick another profile.")
                     return 1
-    say(f"  Reverb was not signed in within {minutes} minutes.")
+                if shop:
+                    reverb.save_shop(shop, root)
+                say(f"  Signed in to Reverb{f' as the shop {shop}' if shop else ''}. This Reverb window closes now.")
+                return 0
+            elif reverb.past_the_problem(view):  # signed in, but Reverb went to another page
+                idle += 1
+                if idle % 15 == 0:
+                    page.open(reverb.ORDERS_URL)
+        say(f"  Reverb was not signed in within {minutes} minutes.")
+    except reverb.PortalError as e:
+        say(f"  {e}")
+    finally:
+        if page is not None:
+            page.close()
     return 1
 
 

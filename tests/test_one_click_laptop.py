@@ -1,4 +1,4 @@
-"""One-click fetch laptop: settings, the copy of the Chrome profile, the sign-in step and the self-update."""
+"""One-click fetch laptop: settings, the choice of the Chrome profile, the sign-in step and the self-update."""
 import io
 import json
 import zipfile
@@ -8,7 +8,7 @@ import pytest
 import laptop_setup
 import laptop_update
 from core import reverb_portal as rp
-from tests.test_reverb_fetch import Page, Session
+from tests.test_reverb_fetch import Page, SignsIn
 
 ENV = {"SPH_SERVER": "https://app.example/", "SPH_TOKEN": "tok", "SPH_ACCOUNT": "WMS"}
 
@@ -38,41 +38,38 @@ def test_settings_of_a_fetch_laptop(tmp_path):
         laptop_setup.configure(tmp_path, {})
 
 
-def test_profiles_are_listed_by_name_and_copied_once(tmp_path, chrome):
+def test_profile_of_the_normal_chrome_is_chosen_and_left_alone(tmp_path, chrome):
     laptop_setup.configure(tmp_path, ENV)
     assert laptop_setup.chrome_profiles(chrome) == [
         {"folder": "Default", "name": "Me", "email": ""},
         {"folder": "Profile 4", "name": "WMS Reverb", "email": "shop@example.com"}]
-    assert laptop_setup.use_profile("Profile 4", tmp_path, chrome, lambda: True) == 3  # Chrome is open: nothing copied
-    assert "chrome_profile" not in cfg(tmp_path)
-    assert laptop_setup.use_profile("Profile 4", tmp_path, chrome, lambda: False) == 0
-    copy = tmp_path / "chrome-profiles" / "Profile 4" / "Default" / "Cookies"
-    assert copy.read_text() == "Profile 4" and (cfg(tmp_path)["chrome_profile_name"]) == "WMS Reverb"
-    copy.write_text("signed in by the bot")  # setup run again keeps the bot's own sign-in, also with Chrome open
-    assert laptop_setup.use_profile("Profile 4", tmp_path, chrome, lambda: True) == 0
-    assert copy.read_text() == "signed in by the bot"
-    assert (chrome / "Profile 4" / "Cookies").read_text() == "Profile 4"
+    before = {p: p.read_bytes() for p in chrome.rglob("*") if p.is_file()}
+    assert laptop_setup.use_profile("Profile 4", tmp_path, chrome) == 0
+    assert (cfg(tmp_path)["chrome_profile"], cfg(tmp_path)["chrome_profile_name"]) == ("Profile 4", "WMS Reverb")
+    assert before == {p: p.read_bytes() for p in chrome.rglob("*") if p.is_file()}
+    assert not (tmp_path / "chrome-profiles").exists()
     with pytest.raises(SystemExit):
-        laptop_setup.use_profile("Profile 9", tmp_path, chrome, lambda: False)
+        laptop_setup.use_profile("Profile 9", tmp_path, chrome)
 
 
-def test_new_empty_profile_and_forgotten_shop(tmp_path, chrome):
+def test_shop_is_forgotten_with_another_profile_or_account(tmp_path, chrome):
     laptop_setup.configure(tmp_path, ENV)
-    laptop_setup.use_profile("Profile 4", tmp_path, chrome, lambda: False)
+    laptop_setup.use_profile("Profile 4", tmp_path, chrome)
     rp.save_shop("wms-music", tmp_path)
-    laptop_setup.use_profile("Profile 4", tmp_path, chrome, lambda: False)
+    laptop_setup.use_profile("Profile 4", tmp_path, chrome)
     laptop_setup.configure(tmp_path, ENV)
     assert rp.saved_shop(tmp_path) == "wms-music" and cfg(tmp_path)["chrome_profile"] == "Profile 4"
-    laptop_setup.use_profile("NEW", tmp_path, chrome, lambda: True)
-    assert rp.saved_shop(tmp_path) == "" and cfg(tmp_path)["chrome_profile"] == "Fetch"
+    laptop_setup.use_profile("Default", tmp_path, chrome)
+    assert rp.saved_shop(tmp_path) == "" and cfg(tmp_path)["chrome_profile"] == "Default"
     laptop_setup.configure(tmp_path, {**ENV, "SPH_ACCOUNT": "ZAK"})  # the laptop goes to another account
     assert "chrome_profile" not in cfg(tmp_path)
 
 
 def sign_in(tmp_path, page, said):
     laptop_setup.configure(tmp_path, ENV)
-    laptop_setup.use_profile("NEW", tmp_path)
-    return laptop_setup.sign_in(tmp_path, lambda a: Session(page), said.append, minutes=1)
+    code = laptop_setup.sign_in(tmp_path, lambda root: page, said.append, minutes=1)
+    assert page.closed
+    return code
 
 
 def test_sign_in_step(tmp_path):
@@ -83,6 +80,15 @@ def test_sign_in_step(tmp_path):
     assert rp.saved_shop(tmp_path) == "wms-music"
     assert sign_in(tmp_path, Page(states=["signed out"]), said) == 1
     assert "not signed in within 1 minutes" in said[-1]
+    assert sign_in(tmp_path, Page(states=["signed out"], closes_after=5000), said) == 1
+    assert "was closed" in said[-1]
+
+
+def test_sign_in_step_opens_the_orders_page_when_reverb_went_home(tmp_path):
+    said, page = [], SignsIn(states=["signed out"])
+    laptop_setup.configure(tmp_path, ENV)
+    assert laptop_setup.sign_in(tmp_path, lambda root: page, said.append, minutes=2) == 0
+    assert page.loads == 2 and page.waited >= 60000  # half a minute on the home page, never during the sign-in
 
 
 # ---------------------------------------------------------------- self-update

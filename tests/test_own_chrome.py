@@ -1,0 +1,220 @@
+"""The laptop's normal Chrome, with stand-in windows. No Chrome opens; the Windows part is tried on a window
+placed outside the screen."""
+import json
+import re
+import sys
+
+import pytest
+
+from core.own_chrome import CLOSED, Desktop, Node, OwnChrome, View
+from core.portal import PortalError
+
+URL = "https://reverb.com/my/selling/orders"
+
+
+class Windows:
+    """Stand-in desktop: {window: address}."""
+
+    def __init__(self, shown=None, locked=False):
+        self.shown, self.is_locked, self.closed = dict(shown or {}), locked, []
+
+    def locked(self):
+        return self.is_locked
+
+    def windows(self):
+        return list(self.shown)
+
+    def alive(self, hwnd):
+        return hwnd in self.shown
+
+    def view(self, hwnd):
+        return View(url=self.shown[hwnd])
+
+    def close(self, hwnd, only_ours):
+        self.closed.append((hwnd, only_ours))
+        self.shown.pop(hwnd)
+
+
+@pytest.fixture
+def user_data(tmp_path):
+    (tmp_path / "User Data" / "Profile 4").mkdir(parents=True)
+    return tmp_path / "User Data"
+
+
+def chrome(user_data, desktop, address="reverb.com/my/selling/orders", extra=None):
+    started = []
+
+    def popen(cmd, **k):
+        started.append(cmd)
+        desktop.shown.update(extra or {})
+        if address is not None:
+            desktop.shown[100 + len(started)] = address
+    c = OwnChrome("Profile 4", exe="chrome.exe", desktop=desktop, popen=popen, sleep=lambda s: None, folder=user_data)
+    c.started = started
+    return c
+
+
+def test_opens_a_new_window_in_the_chosen_profile(user_data):
+    desktop = Windows({1: "https://reverb.com/my/selling/orders", 2: "https://mail.example"})
+    c = chrome(user_data, desktop)
+    c.open(URL)
+    assert c.started == [["chrome.exe", "--profile-directory=Profile 4", "--force-renderer-accessibility",
+                          "--new-window", URL]]
+    assert c.hwnd == 101  # never the person's own window, also when it shows the same page
+    c.open(URL)
+    assert c.hwnd == 102 and desktop.closed == [(101, True)]
+    c.close()
+    assert set(desktop.shown) == {1, 2}
+
+
+def test_chrome_that_was_closed_may_bring_back_old_windows(user_data):
+    desktop = Windows()
+    c = chrome(user_data, desktop, extra={7: "https://docs.example/notreverb.com"})
+    c.open(URL)
+    assert c.hwnd == 101
+    c.close()
+    assert desktop.closed == [(101, False)]  # other tabs may be in it: looked at before it is closed
+
+
+def test_locked_screen_no_window_and_unreadable_page(user_data):
+    c = chrome(user_data, Windows(locked=True))
+    with pytest.raises(PortalError, match="screen is locked"):
+        c.open(URL)
+    assert c.started == []
+    with pytest.raises(PortalError, match="did not open a window"):
+        chrome(user_data, Windows(), address=None).open(URL)
+    with pytest.raises(PortalError, match="cannot read its page"):
+        chrome(user_data, Windows(), address="").open(URL)
+
+
+def test_window_closed_by_the_person(user_data):
+    desktop = Windows()
+    c = chrome(user_data, desktop)
+    c.open(URL)
+    desktop.shown.clear()
+    for act in (c.look, lambda: c.wait_for_timeout(1)):
+        with pytest.raises(PortalError, match=re.escape(CLOSED)):
+            act()
+    c.close()
+    assert desktop.closed == []
+
+
+def test_a_profile_that_is_not_there_never_becomes_a_new_one(user_data):
+    with pytest.raises(PortalError, match="'Fetch' is not on this laptop"):
+        OwnChrome("Fetch", exe="chrome.exe", desktop=Windows(), folder=user_data)
+
+
+def test_only_the_new_wanted_file_leaves_downloads(user_data, tmp_path):
+    downloads, dest = tmp_path / "Downloads", tmp_path / "work"
+    downloads.mkdir()
+    dest.mkdir()
+    (user_data / "Profile 4" / "Preferences").write_text(json.dumps({"download": {
+        "default_directory": str(downloads), "prompt_for_download": True}}))
+    c = chrome(user_data, Windows())
+    assert c.asks_where_to_save() is True
+    (downloads / "orders.csv").write_text("old orders")
+    before = c.files()
+    arrives = iter([("bank.csv", "private"), ("orders (1).csv.crdownload", "half"), ("orders (1).csv", "new orders")])
+
+    def sleep(seconds):
+        for name, text in arrives:
+            (downloads / name).write_text(text)
+            break
+    c.sleep = sleep
+    path = c.take_download(before, lambda p: "orders" in p.read_text(), dest, 5)
+    assert path == dest / "orders (1).csv" and path.read_text() == "new orders"
+    assert sorted(p.name for p in downloads.iterdir()) == ["bank.csv", "orders (1).csv.crdownload", "orders.csv"]
+    assert c.take_download(c.files(), lambda p: True, dest, 2) is None
+
+
+def test_find_goes_by_kind_first():
+    view = View(nodes=(Node("text", "Export"), Node("button", "Exported"), Node("button", " Export ")))
+    assert view.find(re.compile(r"^\s*Export\s*$"), "button", "text") is view.nodes[2]
+    assert view.find(re.compile("Import"), "button") is None
+
+
+@pytest.fixture
+def small_window():
+    """A window outside the screen, not in the taskbar and never in front: a button and two radio buttons."""
+    if sys.platform != "win32":
+        pytest.skip("Windows only")
+    pytest.importorskip("comtypes")
+    import ctypes
+    import threading
+    from ctypes import wintypes as w
+
+    user = ctypes.WinDLL("user32")
+    user.CreateWindowExW.restype = w.HWND
+    user.CreateWindowExW.argtypes = [w.DWORD, w.LPCWSTR, w.LPCWSTR, w.DWORD] + [ctypes.c_int] * 4 + \
+                                    [w.HWND, w.HMENU, w.HINSTANCE, w.LPVOID]
+    user.PostThreadMessageW.argtypes = [w.DWORD, w.UINT, w.WPARAM, w.LPARAM]
+    made, ready = {}, threading.Event()
+
+    def serve():  # a window is answered by the thread that made it
+        shown, child = 0x10000000, 0x40000000
+        top = user.CreateWindowExW(0x08000080, "#32770", "Stand-in", 0x80000000 | shown, -30000, -30000, 300, 200,
+                                   None, None, None, None)
+        for name, style in (("Export", 0), ("Orders", 9), ("Payments", 9)):
+            made[name] = user.CreateWindowExW(0, "Button", name, child | shown | style, 5, 5, 90, 25, top, None, None, None)
+        made.update(top=top, thread=ctypes.WinDLL("kernel32").GetCurrentThreadId())
+        ready.set()
+        msg = w.MSG()
+        while user.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+            user.TranslateMessage(ctypes.byref(msg))
+            user.DispatchMessageW(ctypes.byref(msg))
+        user.DestroyWindow(w.HWND(top))
+    thread = threading.Thread(target=serve, daemon=True)
+    thread.start()
+    assert ready.wait(5)
+    yield made
+    user.PostThreadMessageW(made["thread"], 0x0012, 0, 0)  # WM_QUIT
+    thread.join(5)
+    assert not thread.is_alive()
+
+
+def test_windows_part_reads_and_presses(small_window):
+    desktop, top = Desktop(), small_window["top"]
+
+    def read():
+        return [n for n in desktop._all(desktop.uia.ElementFromHandle(top)) if n.kind in ("button", "radio")]
+    nodes = read()
+    assert [(n.kind, n.name, n.on) for n in nodes] == [
+        ("button", "Export", False), ("radio", "Orders", False), ("radio", "Payments", False)]
+    desktop.press(nodes[1], top)
+    assert [n.on for n in read()] == [False, True, False]
+    assert desktop.view(top) == View(title="Stand-in")  # no web page in it
+    assert desktop.alive(top) and top not in desktop.windows()  # not a Chrome window: never touched
+    assert desktop._program(top).startswith("python") and desktop.locked() in (True, False)
+
+
+@pytest.mark.parametrize("arrives, under, clicked", [(True, "top", True), (False, "top", False), (True, "other", False)])
+def test_mouse_clicks_only_on_the_bots_own_window(small_window, arrives, under, clicked):
+    """A stand-in mouse: it stops at the edge for a button outside the screen, or another window lies on top."""
+    desktop, top = Desktop(), small_window["top"]
+    node = next(n for n in desktop._all(desktop.uia.ElementFromHandle(top)) if n.name == "Export")
+    at, events = [10, 20], []
+
+    def move(x, y):
+        at[:] = (x, y) if arrives or (x, y) == (10, 20) else (0, 0)
+
+    def where(p):
+        p._obj.x, p._obj.y = at
+    desktop.user.SetCursorPos, desktop.user.GetCursorPos = move, where
+    desktop.user.mouse_event = lambda *a: events.append(a[0])
+    desktop.user.GetAncestor = lambda hwnd, kind: top if under == "top" else 999
+    desktop.front = lambda hwnd: None
+    if clicked:
+        desktop.press(node, top, mouse=True)
+    else:
+        with pytest.raises(PortalError, match="covered by another window"):
+            desktop.press(node, top, mouse=True)
+    assert events == ([2, 4] if clicked else []) and at == [10, 20]  # the mouse goes back where it was
+
+
+def test_window_is_closed_by_its_own_x(small_window):
+    desktop, sent = Desktop(), []
+    desktop.user.PostMessageW = lambda *a: sent.append(a)
+    desktop.close(small_window["top"], only_ours=False)
+    assert sent == []  # its tabs cannot be read: left open rather than closing someone's tabs
+    desktop.close(small_window["top"], only_ours=True)
+    assert sent == [(small_window["top"], 0x0010, 0, 0)]

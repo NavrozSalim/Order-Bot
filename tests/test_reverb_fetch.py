@@ -6,140 +6,87 @@ import pytest
 from agent import Agent
 from core import attention
 from core import reverb_portal as rp
+from core.own_chrome import CLOSED, Node, View
 from core.portal import PortalError
 
-
-class Loc:
-    """A few elements of the stand-in page."""
-
-    def __init__(self, page, items):
-        self.page, self.items = page, items
-
-    def filter(self, has_text):
-        return Loc(self.page, [i for i in self.items if has_text.search(i["text"])])
-
-    def count(self):
-        return len(self.items)
-
-    def nth(self, i):
-        return Loc(self.page, [self.items[i]])
-
-    @property
-    def first(self):
-        return self.nth(0)
-
-    def is_visible(self):
-        return self.items[0].get("visible", True)
-
-    def is_checked(self):
-        return self.page.radio[self.items[0]["text"]]  # live, as on a real page
-
-    def check(self, **k):
-        self.page.tick(self.items[0]["text"])
-
-    def click(self, **k):
-        self.page.clicked(self.items[0]["text"])
-
-
-class Download:
-    def __init__(self, name="orders.csv", problem=None):
-        self.suggested_filename, self.problem = name, problem
-
-    def failure(self):
-        return self.problem
-
-    def save_as(self, path):
-        with open(path, "w") as fh:
-            fh.write("Order ID,SKU\n")
+HEADER = "Order ID,SKU,Buyer Name,Order Source\n"
 
 
 class Page:
-    """Reverb's orders page. ``states``: what each loading of the page shows."""
+    """Reverb's orders page in a stand-in Chrome window. ``states``: what each opening of the page shows."""
 
-    def __init__(self, states=("open",), shop="wms-music", orders_ticked=True, download=None, new_tab=False,
-                 no_export=False):
-        self.states, self.loads, self.shop = list(states), 0, shop
-        self.box_open, self.clicks, self.new_tab, self.no_export = False, [], new_tab, no_export
+    def __init__(self, states=("open",), shop="wms-music", orders_ticked=True, download="orders.csv", no_export=False,
+                 only_mouse=False, asks=False, closes_after=None):
+        self.states, self.loads, self.shop, self.download = list(states), 0, shop, download
+        self.box_open, self.clicks, self.no_export = False, [], no_export
+        self.only_mouse, self.asks, self.closes_after = only_mouse, asks, closes_after
         self.radio = {"Orders": orders_ticked, "Payments & Refunds": not orders_ticked}
-        self.download = download or Download()
-        self.handlers, self.context, self.closed, self.waited = {}, self, False, 0
+        self.closed, self.waited, self.front = False, 0, 0
 
     state = property(lambda self: self.states[min(max(self.loads, 1), len(self.states)) - 1])
-    url = property(lambda self: "https://reverb.com/signin?x=1" if self.state == "signed out" else rp.ORDERS_URL)
 
-    def goto(self, url, **k):
+    def open(self, url):
+        assert url == rp.ORDERS_URL
         self.loads += 1
 
-    def on(self, event, fn):
-        self.handlers[event] = fn
+    def look(self):
+        if self.state == "loading":
+            return View(title="Reverb")
+        if self.state == "signed out":
+            return View("https://reverb.com/signin?x=1", "Sign in", (Node("button", "Log In"),))
+        if self.state == "google":
+            return View("https://accounts.google.com/v3/signin", "Sign in", (Node("text", "Choose an account"),))
+        if self.state == "code":
+            return View("https://reverb.com/users/verify", "Reverb", (Node("text", "Enter the code"),))
+        if self.state == "home":
+            return View("https://reverb.com/", "Reverb", (Node("text", "Shop used gear"),))
+        text = {"please wait": "Are you human? Please wait. Return to the site in a couple minutes.",
+                "human check": "Are you human?"}.get(self.state)
+        if text:
+            return View(rp.ORDERS_URL, "Reverb", (Node("text", text),))
+        nodes = [Node("document", "My orders", rp.ORDERS_URL), Node("text", "342 Orders")]
+        if self.shop:
+            nodes += [Node("link", "My shop", f"https://reverb.com/shop/{self.shop}")] * 2
+        if not self.no_export:
+            nodes.append(Node("button", " Export "))
+        if self.box_open:
+            nodes += [Node("radio", name, on=on) for name, on in self.radio.items()]
+            nodes.append(Node("button", "Download Export"))
+        nodes.append(Node("link", "A buyer", "https://reverb.com/shop/some-buyer"))
+        return View("reverb.com/my/selling/orders", "My orders", tuple(nodes))  # as the address bar gives it
 
-    def title(self):
-        return ""
+    def press(self, node, mouse=False):
+        self.clicks.append(node.name.strip())
+        if node.kind == "radio":
+            self.radio = {t: t == node.name for t in self.radio}
+        elif node.name.strip() == "Export" and (mouse or not self.only_mouse):
+            self.box_open = not self.box_open
 
-    def inner_text(self, sel, **k):
-        return {"please wait": "Are you human? Please wait. Return to the site in a couple minutes.",
-                "human check": "Are you human?"}.get(self.state, "342 Orders")
+    def asks_where_to_save(self):
+        return self.asks
+
+    def files(self):
+        return {"before": self.clicks.copy()}
+
+    def take_download(self, before, wanted, dest_dir, seconds):
+        assert before == {"before": self.clicks[:-1]}  # looked at before the last click
+        if self.download is None:
+            return None
+        path = dest_dir / self.download
+        path.write_text(HEADER)
+        assert wanted(path)
+        return path
 
     def wait_for_timeout(self, ms):
         self.waited += ms
-
-    def evaluate(self, js):
-        return self.shop
-
-    def _buttons(self):
-        out = []
-        if self.state == "open" and not self.no_export:
-            out.append({"text": " Export ", "kind": "button"})
-            if self.box_open:
-                out.append({"text": "Download Export", "kind": "button"})
-        return out
-
-    def get_by_role(self, role, name):
-        if role == "radio":
-            items = [{"text": t} for t in self.radio] if self.box_open else []
-        else:
-            items = [b for b in self._buttons() if b["kind"] == role]
-        return Loc(self, [i for i in items if name.search(i["text"])])
-
-    def locator(self, sel):
-        return Loc(self, [] if sel.startswith("input") or sel == "label" else self._buttons())
-
-    def tick(self, text):
-        self.radio = {t: t == text for t in self.radio}
-
-    def clicked(self, text):
-        self.clicks.append(text.strip())
-        if text.strip() == "Export":
-            self.box_open = not self.box_open
-        elif self.new_tab:
-            tab = Page()
-            self.handlers["page"](tab)
-            tab.handlers["download"](self.download)
-        elif self.download != "none":
-            self.handlers["download"](self.download)
+        if self.closes_after is not None and self.waited > self.closes_after:
+            raise PortalError(CLOSED)
 
     def bring_to_front(self):
-        pass
+        self.front += 1
 
     def close(self):
         self.closed = True
-
-
-class Session:
-    def __init__(self, page):
-        self.page = page
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *a):
-        pass
-
-    def new_page(self):
-        return self.page
-
-    def save_cookies(self):
-        return 1
 
 
 @pytest.fixture
@@ -151,15 +98,18 @@ def laptop(tmp_path, monkeypatch):
 
 
 def fetch(laptop, page):
-    return rp.fetch_reverb_file(laptop / "work", laptop, session_factory=lambda account: Session(page))
+    try:
+        return rp.fetch_reverb_file(laptop / "work", laptop, chrome=lambda root: page)
+    finally:
+        assert page.closed  # the bot's window never stays behind
 
 
 def test_export_orders_download(laptop):
     page = Page()
     path = fetch(laptop, page)
     assert path == laptop / "work" / "orders.csv" and path.exists()
-    assert page.clicks == ["Export", "Download Export"] and page.closed
-    assert rp.saved_shop(laptop) == "wms-music"  # the first fetch remembers the shop
+    assert page.clicks == ["Export", "Download Export"] and page.loads == 1
+    assert rp.saved_shop(laptop) == "wms-music"  # the first fetch remembers the shop, not the buyer's below
 
 
 def test_payments_and_refunds_ticked_is_changed_to_orders(laptop):
@@ -168,8 +118,10 @@ def test_payments_and_refunds_ticked_is_changed_to_orders(laptop):
     assert page.radio == {"Orders": True, "Payments & Refunds": False}
 
 
-def test_download_on_a_new_tab_and_a_name_without_ending(laptop):
-    assert fetch(laptop, Page(new_tab=True, download=Download("export"))).name == "export.csv"
+def test_a_button_that_only_takes_the_mouse(laptop):
+    page = Page(only_mouse=True)
+    fetch(laptop, page)
+    assert page.clicks == ["Export"] * 3 + ["Download Export"]
 
 
 def test_other_shop_stops_before_the_export(laptop):
@@ -186,25 +138,32 @@ def test_page_without_shop_name_goes_on(laptop):
     assert rp.saved_shop(laptop) == "wms-music"
 
 
-def test_sign_in_page_waits_for_the_person_and_tells_the_app(laptop):
-    said = []
-    attention.set_notifier(said.append)
+class SignsIn(Page):
+    """The person signs in: through Google, then a code, then Reverb's home page."""
 
-    class SignsIn(Page):
-        def wait_for_timeout(self, ms):
-            super().wait_for_timeout(ms)
-            if self.waited > 20000 and self.states[0] == "signed out":
-                self.states = ["open"]
+    def wait_for_timeout(self, ms):
+        super().wait_for_timeout(ms)
+        steps = ["signed out", "google", "code", "home"]
+        if self.loads == 1 and self.states[0] in steps:
+            self.states = [steps[min(self.waited // 10000, 3)], "open"]
+
+
+def test_sign_in_page_waits_for_the_person_and_tells_the_app(laptop):
+    said, page = [], SignsIn(states=["signed out"])
+    attention.set_notifier(said.append)
     try:
-        assert fetch(laptop, SignsIn(states=["signed out"])).exists()
+        assert fetch(laptop, page).exists()
     finally:
         attention.set_notifier(None)
-    assert "Sign-in needed" in said[0] and said[-1] == ""
+    assert "Sign-in needed" in said[0] and said[-1] == "" and len(said) == 2
+    assert page.loads == 2 and page.waited >= 30000 and page.front == 1  # not opened again in the middle of it
 
 
-def test_nobody_signs_in(laptop):
+def test_nobody_signs_in_or_closes_the_window(laptop):
     with pytest.raises(PortalError, match="signed out.*Reverb sign-in"):
         fetch(laptop, Page(states=["signed out"]))
+    with pytest.raises(PortalError, match="signed out"):
+        fetch(laptop, Page(states=["signed out"], closes_after=9000))
 
 
 def test_please_wait_page_is_given_its_minutes(laptop):
@@ -220,18 +179,41 @@ def test_human_check_is_left_to_the_person(laptop):
     assert page.clicks == []
 
 
-def test_no_export_button_and_no_download(laptop):
+def test_a_slow_page_is_opened_once_more(laptop):
+    assert fetch(laptop, Page(states=["loading", "open"])).exists()
+    with pytest.raises(PortalError, match="page shown was empty"):
+        fetch(laptop, Page(states=["loading"]))
+
+
+def test_no_export_button_and_no_download(laptop, capsys):
     with pytest.raises(PortalError, match="Export button was not found"):
         fetch(laptop, Page(no_export=True))
-    with pytest.raises(PortalError, match="did not start the download"):
-        fetch(laptop, Page(download="none"))
-    with pytest.raises(PortalError, match="download stopped"):
-        fetch(laptop, Page(download=Download(problem="canceled")))
+    assert "buttons on the page" in capsys.readouterr().out
+    with pytest.raises(PortalError, match="No Reverb orders file came"):
+        fetch(laptop, Page(download=None))
+
+
+def test_chrome_that_asks_where_to_save_is_said_before_any_click(laptop):
+    page = Page(asks=True)
+    with pytest.raises(PortalError, match="Ask where to save"):
+        fetch(laptop, page)
+    assert page.clicks == []
+
+
+def test_only_reverbs_own_file_is_taken(tmp_path):
+    import openpyxl
+
+    book = openpyxl.Workbook()
+    book.active.append(["Order ID", "SKU", "Buyer Name", "Order Source"])
+    book.save(tmp_path / "good.xlsx")
+    for name, text in {"good.csv": "\ufeff" + HEADER, "other.csv": "Date,Amount\n", "empty.csv": "", "bad.xlsx": "x"}.items():
+        (tmp_path / name).write_text(text, encoding="utf-8")
+    assert sorted(p.name for p in tmp_path.iterdir() if rp.is_orders_file(p)) == ["good.csv", "good.xlsx"]
 
 
 def test_no_profile_chosen(tmp_path):
     with pytest.raises(PortalError, match="No Chrome profile"):
-        rp.reverb_account(tmp_path)
+        rp.reverb_chrome(tmp_path)
 
 
 # ---------------------------------------------------------------- the agent on a fetch laptop

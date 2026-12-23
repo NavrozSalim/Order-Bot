@@ -2,17 +2,21 @@
 
 Orders page (https://reverb.com/my/selling/orders) -> Export -> Orders -> Download Export.
 
-The laptop's own Chrome profile must be signed in to the shop. This code never types a password and never solves a
-captcha: on a sign-in page or a "are you human" page it beeps, tells the web app, and waits for the person at the
-laptop. On Reverb's "please wait, return in a couple minutes" page it waits those minutes first.
+It works in the laptop's normal Chrome (``own_chrome.py``), in the profile that is signed in to the shop. This code
+never types a password and never solves a captcha: on a sign-in page or a "are you human" page it beeps, tells the web
+app, and waits for the person at the laptop. On Reverb's "please wait, return in a couple minutes" page it waits those
+minutes first.
 """
+import csv
 import json
 import re
 import time
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from .attention import notify, wait_for_human
-from .browser import ROOT, Account, BrowserSession
+from .browser import ROOT
+from .own_chrome import OwnChrome
 from .portal import PortalError
 
 ORDERS_URL = "https://reverb.com/my/selling/orders"
@@ -24,18 +28,13 @@ PLEASE_WAIT_TRIES = 2
 SHOP_FILE = "shop.json"
 
 EXPORT = re.compile(r"^\s*Export\s*$", re.I)
-ORDERS = re.compile(r"^\s*Orders\s*$", re.I)
+ORDERS = re.compile(r"^\s*Orders\b", re.I)
 DOWNLOAD = re.compile(r"^\s*Download Export\s*$", re.I)
-
-# The shop's own link in the page header or menu: /shop/<name>. Only an answer when there is exactly one.
-_SHOP_JS = """() => {
-  const names = new Set();
-  for (const a of document.querySelectorAll("header a[href*='/shop/'], nav a[href*='/shop/']")) {
-    const m = new URL(a.href, location.href).pathname.match(/^\\/shop\\/([^\\/]+)\\/?$/);
-    if (m) names.add(m[1].toLowerCase());
-  }
-  return names.size === 1 ? [...names][0] : '';
-}"""
+BUTTONS = ("button", "link", "menuitem", "text")
+# Where Reverb goes after a sign-in: its home page or the seller's pages. Not a page in the middle of signing in.
+SIGNED_IN_PATH = re.compile(r"^(/[a-z]{2}(-[a-z]{2})?)?(/my(/.*)?)?/?$", re.I)
+SHOP_PATH = re.compile(r"^(?:/[a-z]{2}(?:-[a-z]{2})?)?/shop/([^/]+)/?$", re.I)
+FILE_COLUMNS = {"order id", "sku", "buyer name", "order source"}  # what the web app knows a Reverb orders file by
 
 
 def laptop_config(root=ROOT):
@@ -46,37 +45,37 @@ def laptop_config(root=ROOT):
     return data if isinstance(data, dict) else {}
 
 
-def reverb_account(root=ROOT):
+def reverb_chrome(root=ROOT, **options):
+    """The normal Chrome of this laptop, in the profile chosen in the setup."""
     cfg = laptop_config(root)
     profile = str(cfg.get("chrome_profile") or "").strip()
     if not profile:
         raise PortalError("No Chrome profile is chosen on this laptop. Run the setup file again and pick the profile.")
-    # debug_port 0: always the bot's own Chrome, never another Chrome that happens to be open.
-    return Account(name="Reverb", vendor="portal", region="", chrome_profile=profile, debug_port=0,
-                   chrome_path=str(cfg.get("chrome_path") or ""))
+    return OwnChrome(profile, chrome_path=str(cfg.get("chrome_path") or ""), **options)
 
 
-def _text(page):
-    try:
-        return page.inner_text("body", timeout=5000) or ""
-    except Exception:
-        return ""
+def _address(view):
+    """The page's address in parts. The address bar leaves out https://."""
+    return urlsplit(view.url if "://" in view.url or not view.url else f"https://{view.url}")
 
 
-def page_state(page):
-    """'signed out', 'please wait', 'human check' or 'open' for the page shown now."""
-    url = (page.url or "").lower().split("?")[0]
-    if any(p in url for p in SIGN_IN_PARTS):
+def page_state(view):
+    """'loading', 'signed out', 'please wait', 'human check' or 'open' for what the page shows."""
+    at = _address(view)
+    host, path = (at.hostname or "").lower(), at.path.lower()
+    if not host:
+        return "loading"
+    if host != "reverb.com" and not host.endswith(".reverb.com"):
+        return "signed out"  # Google, Apple or Facebook, in the middle of a sign-in
+    if any(p in path for p in SIGN_IN_PARTS):
         return "signed out"
-    text = _text(page)
+    if not view.nodes:
+        return "loading"
+    text = view.text
     if re.search(r"return to the site in a couple (?:of )?minutes", text, re.I):
         return "please wait"
-    try:
-        title = page.title() or ""
-    except Exception:
-        title = ""
-    if re.search(r"are you human|i['’]m not a robot|verify you are human", text, re.I) \
-            or re.search(r"just a moment|are you human", title, re.I):
+    if re.search(r"are you human|i['\u2019]m not a robot|verify you are human", text, re.I) \
+            or re.search(r"just a moment|are you human", view.title, re.I):
         return "human check"
     return "open"
 
@@ -88,51 +87,50 @@ PROBLEMS = {
 }
 
 
-def _first_visible(locators):
-    for loc in locators:
-        try:
-            for i in range(min(loc.count(), 5)):
-                if loc.nth(i).is_visible():
-                    return loc.nth(i)
-        except Exception:
-            continue
-    return None
+def past_the_problem(view):
+    """True when the person is done: Reverb is open, and not on a page in the middle of signing in."""
+    return page_state(view) == "open" and bool(SIGNED_IN_PATH.match(_address(view).path or "/"))
 
 
-def export_button(page):
-    return _first_visible([page.get_by_role("button", name=EXPORT), page.get_by_role("link", name=EXPORT),
-                           page.locator("button, summary, a, [role=button]").filter(has_text=EXPORT)])
+def export_button(view):
+    return view.find(EXPORT, *BUTTONS)
 
 
-def download_button(page):
-    return _first_visible([page.get_by_role("button", name=DOWNLOAD), page.get_by_role("link", name=DOWNLOAD),
-                           page.locator("button, a, [role=button]").filter(has_text=DOWNLOAD),
-                           page.locator("input[type=submit][value='Download Export' i]")])
+def download_button(view):
+    return view.find(DOWNLOAD, *BUTTONS)
 
 
 def _wait_for(page, find, seconds):
-    """The element, or None after ``seconds``. Stops early when Reverb shows a sign-in or human check page."""
+    """(the element or None after ``seconds``, the page then). Stops early on a sign-in or human check page."""
     for _ in range(max(1, int(seconds))):
-        found = find(page)
-        if found is not None or page_state(page) != "open":
-            return found
+        view = page.look()
+        found = find(view)
+        if found is not None or page_state(view) not in ("open", "loading"):
+            return found, view
         page.wait_for_timeout(1000)
-    return None
+    return None, view
+
+
+def _show_buttons(view):
+    """The names of the page's buttons on the bot's window, to see what Reverb changed. No links: they name buyers."""
+    names = list(dict.fromkeys(n.name[:40] for n in view.nodes if n.kind in ("button", "radio", "menuitem") and n.name))
+    print(f"[reverb] buttons on the page: {', '.join(names[:40]) or 'none'}", flush=True)
 
 
 def open_orders_page(page):
-    """Open the orders page and return its Export button. Waits for the person when Reverb asks for one."""
+    """Open the orders page and return (its Export button, the page). Waits for the person when Reverb asks for one."""
     waited = asked = reloads = 0
-    page.goto(ORDERS_URL, wait_until="domcontentloaded")
+    page.open(ORDERS_URL)
     while True:
-        button = _wait_for(page, export_button, READY_SECONDS)
-        state = page_state(page)
-        if state == "open":
-            if button is not None:
-                return button
+        button, view = _wait_for(page, export_button, READY_SECONDS)
+        state = page_state(view)
+        if button is not None and state == "open":
+            return button, view
+        if state in ("open", "loading"):
             if reloads:
+                _show_buttons(view)
                 raise PortalError("The Export button was not found on the Reverb orders page. "
-                                  f"The page shown was {page.url.split('?')[0]}.")
+                                  f"The page shown was {view.url.split('?')[0] or 'empty'}.")
             reloads += 1
         elif state == "please wait" and waited < PLEASE_WAIT_TRIES:
             waited += 1
@@ -142,72 +140,85 @@ def open_orders_page(page):
         else:
             asked += 1
             problem = PROBLEMS[state]
-            if asked > 3 or not wait_for_human(page, problem, lambda: page_state(page) != "open"):
-                raise PortalError(f"{problem}. Nothing was fetched. Open 'Reverb sign-in' on the laptop's desktop, "
-                                  "finish it there, close that window, then click Fetch again.")
-        page.goto(ORDERS_URL, wait_until="domcontentloaded")
+            if asked > 3 or not wait_for_human(page, problem, lambda: not past_the_problem(page.look())):
+                raise PortalError(f"{problem}. Nothing was fetched. Finish it in Chrome on the laptop (the desktop icon "
+                                  "'Reverb sign-in' opens the right page), then click Fetch again.")
+        page.open(ORDERS_URL)
 
 
-def choose_orders(page):
+def choose_orders(page, view):
     """Tick 'Orders' in the Export box (it is ticked already unless someone changed it)."""
-    radio = page.get_by_role("radio", name=ORDERS)
-    try:
-        if radio.count() == 0 or radio.first.is_checked():
-            return
-        radio.first.check(timeout=5000)
-    except Exception:
-        try:  # a drawn radio: its label takes the click
-            page.locator("label").filter(has_text=ORDERS).first.click(timeout=5000)
-        except Exception:
-            pass
-    if not radio.first.is_checked():
+    for mouse in (False, True):
+        radio = view.find(ORDERS, "radio")
+        if radio is None or radio.on:
+            return view
+        page.press(radio, mouse)
+        page.wait_for_timeout(1000)
+        view = page.look()
+    radio = view.find(ORDERS, "radio")
+    if radio is not None and not radio.on:
         raise PortalError("'Orders' could not be ticked in Reverb's Export box. Nothing was fetched.")
+    return view
+
+
+def is_orders_file(path):
+    """True for Reverb's orders file, so that nothing else in the Downloads folder is ever taken."""
+    if path.suffix.lower() == ".csv":
+        with open(path, encoding="utf-8-sig", errors="replace", newline="") as fh:
+            header = next(csv.reader(fh), [])
+    else:
+        import openpyxl
+
+        try:
+            book = openpyxl.load_workbook(path, read_only=True)
+        except OSError:
+            raise
+        except Exception:
+            return False
+        try:
+            header = next(book.worksheets[0].iter_rows(max_row=1, values_only=True), ())
+        finally:
+            book.close()
+    return FILE_COLUMNS <= {str(c or "").strip().lower() for c in header}
 
 
 def download_export(page, export, dest_dir):
-    """Export -> Orders -> Download Export. The download may start on this page or on a new tab."""
-    downloads = []
-
-    def watch(p):
-        p.on("download", downloads.append)
-
-    watch(page)
-    page.context.on("page", watch)
-    export.click()
-    button = _wait_for(page, download_button, 8)
-    if button is None and page_state(page) == "open":
-        again = export_button(page)
-        if again is not None:
-            again.click()
-        button = _wait_for(page, download_button, 8)
-    if button is None:
-        raise PortalError("'Download Export' did not show after clicking Export on Reverb. Nothing was fetched.")
-    choose_orders(page)
-    button.click()
-    for _ in range(DOWNLOAD_SECONDS):
-        if downloads:
+    """Export -> Orders -> Download Export. Chrome saves the file in Downloads; it is moved to ``dest_dir``."""
+    if page.asks_where_to_save():
+        raise PortalError("Chrome on the laptop asks where to save each file, so the bot cannot download. In Chrome: "
+                          "Settings, Downloads, switch off 'Ask where to save each file before downloading'. "
+                          "Then click Fetch again.")
+    button = None
+    for mouse in (False, False, True):
+        page.press(export, mouse)
+        button, view = _wait_for(page, download_button, 8)
+        if button is not None or page_state(view) not in ("open", "loading"):
             break
-        page.wait_for_timeout(1000)
-    if not downloads:
-        raise PortalError(f"Reverb did not start the download within {DOWNLOAD_SECONDS // 60} minutes. Click Fetch again.")
-    download = downloads[0]
-    problem = download.failure()
-    if problem:
-        raise PortalError(f"Reverb's download stopped: {problem}. Click Fetch again.")
-    name = Path(download.suggested_filename or "reverb-orders.csv").name
-    if not name.lower().endswith((".csv", ".xlsx")):
-        name += ".csv"
-    target = Path(dest_dir) / name
-    download.save_as(str(target))
-    return target
+        export = export_button(view) or export
+    if button is None:
+        _show_buttons(view)
+        raise PortalError("'Download Export' did not show after clicking Export on Reverb. Nothing was fetched.")
+    button = download_button(choose_orders(page, view)) or button
+    before = page.files()
+    page.press(button)
+    path = page.take_download(before, is_orders_file, dest_dir, DOWNLOAD_SECONDS)
+    if path is None:
+        raise PortalError(f"No Reverb orders file came in Downloads within {DOWNLOAD_SECONDS // 60} minutes. "
+                          "Click Fetch again.")
+    return path
 
 
-def read_shop(page):
-    """The signed-in shop's name in Reverb's address (reverb.com/shop/<name>), or '' when the page does not show it."""
-    try:
-        return str(page.evaluate(_SHOP_JS) or "").strip()[:80]
-    except Exception:
-        return ""
+def read_shop(view):
+    """The signed-in shop's name in Reverb's address (reverb.com/shop/<name>), or '' when the page does not show it.
+    Only the header and the menu, which come before the Export button, and only when they name exactly one shop."""
+    export, names = export_button(view), set()
+    for node in view.nodes:
+        if export is not None and node is export:
+            break
+        found = SHOP_PATH.match(urlsplit(node.value).path) if node.kind == "link" else None
+        if found:
+            names.add(found[1].lower())
+    return names.pop()[:80] if len(names) == 1 else ""
 
 
 def saved_shop(root=ROOT):
@@ -221,10 +232,10 @@ def save_shop(shop, root=ROOT):
     (Path(root) / SHOP_FILE).write_text(json.dumps({"reverb": shop}), encoding="utf-8")
 
 
-def check_shop(page, root=ROOT):
+def check_shop(view, root=ROOT):
     """Stop when another shop is signed in than the one this laptop was set up with. The web app also checks the
     file's order numbers against the owner's other stores, for a page that does not show the shop."""
-    shop, known = read_shop(page), saved_shop(root)
+    shop, known = read_shop(view), saved_shop(root)
     if not shop:
         print("[reverb] the page does not show the shop's name; the app checks the order numbers instead", flush=True)
     elif not known:
@@ -235,25 +246,24 @@ def check_shop(page, root=ROOT):
                           f"'{known}'. Nothing was fetched. Sign in to the right shop, or run the setup file again.")
 
 
-def fetch_reverb_file(dest_dir, root=ROOT, session_factory=BrowserSession):
-    """Open Reverb in the laptop's profile and download the orders file. Returns the saved file's path."""
+def fetch_reverb_file(dest_dir, root=ROOT, chrome=reverb_chrome):
+    """Open Reverb in the laptop's normal Chrome and download the orders file. Returns the file's path."""
     dest_dir = Path(dest_dir)
     dest_dir.mkdir(parents=True, exist_ok=True)
     started = time.monotonic()
-    with session_factory(reverb_account(root)) as session:
-        page = session.new_page()
+    page = chrome(root)
+    try:
+        export, view = open_orders_page(page)
+        check_shop(view, root)
+        path = download_export(page, export, dest_dir)
+    except PortalError:
+        raise
+    except Exception as e:
+        raise PortalError(f"The Reverb fetch stopped: {type(e).__name__}: {' '.join(str(e).split())[:250]}") from None
+    finally:
         try:
-            export = open_orders_page(page)
-            check_shop(page, root)
-            path = download_export(page, export, dest_dir)
-        except PortalError:
-            raise
-        except Exception as e:
-            raise PortalError(f"The Reverb fetch stopped: {type(e).__name__}: {' '.join(str(e).split())[:250]}") from None
-        finally:
-            try:
-                page.close()
-            except Exception:
-                pass
+            page.close()
+        except Exception:
+            pass
     print(f"[reverb] orders file downloaded in {int(time.monotonic() - started)} s", flush=True)
     return path
