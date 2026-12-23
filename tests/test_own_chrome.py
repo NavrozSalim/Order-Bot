@@ -136,7 +136,8 @@ def desktop_with(documents, bar="reverb.com/my/selling/orders", contents=None):
         def ElementFromHandle(self, hwnd):
             return "window"
 
-    def everything(element, kind_id=None, scope=4):
+    def everything(element, kind_id=None, scope=4, inside=False):
+        assert inside == (kind_id is None)  # the words inside buttons, on the page only
         if kind_id == 50030:
             return docs
         if kind_id == 50004:
@@ -169,6 +170,24 @@ def test_a_page_of_which_chrome_gives_only_the_shell_is_asked_for_more():
     d._all = fails
     view = d.view(7)
     assert view.nodes == () and "could not be read (busy)" in view.note and d.woken == [7, 7]
+
+
+def test_a_word_is_pressed_through_the_button_around_it():
+    class Element:
+        def __init__(self, parent=None, *patterns):
+            self.parent, self.patterns = parent, patterns
+
+        def GetCurrentPattern(self, number):
+            return number in self.patterns
+    d = Desktop.__new__(Desktop)
+    d.com_error = OSError
+    d.uia = type("Uia", (), {"RawViewWalker": type("Walker", (), {
+        "GetParentElement": staticmethod(lambda e: e.parent)})})
+    menu = Element(Element(), 10005)
+    word = Element(Element(menu))
+    assert d._around(word) is menu
+    alone = Element(Element())
+    assert d._around(alone) is alone
 
 
 def test_find_goes_by_kind_first():
@@ -244,6 +263,9 @@ def test_windows_part_reads_and_presses(small_window):
         ("button", "Export", False), ("radio", "Orders", False), ("radio", "Payments", False)]
     desktop.press(nodes[1], top)
     assert [n.on for n in read()] == [False, True, False]
+    raw = desktop._all(desktop.uia.ElementFromHandle(top), inside=True)
+    assert {n.name for n in nodes} <= {n.name for n in raw}
+    assert desktop._around(nodes[0].element)
     view = desktop.view(top)
     assert (view.url, view.title, view.nodes) == ("", "Stand-in", ())  # no web page in it
     assert desktop.alive(top) and top not in desktop.windows()  # not a Chrome window: never touched

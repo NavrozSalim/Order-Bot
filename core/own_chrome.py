@@ -19,7 +19,7 @@ import shutil
 import subprocess
 import sys
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -30,8 +30,8 @@ OPEN_SECONDS = 60       # Chrome starts, opens its window and the page answers
 CLOSED = "The Chrome window the bot opened was closed. Click Fetch again."
 
 # UI Automation numbers (UIAutomationClient.h)
-KINDS = {50000: "button", 50002: "checkbox", 50004: "edit", 50005: "link", 50011: "menuitem", 50013: "radio",
-         50019: "tab", 50020: "text", 50030: "document", 50031: "button"}
+KINDS = {50000: "button", 50002: "checkbox", 50003: "combobox", 50004: "edit", 50005: "link", 50011: "menuitem",
+         50013: "radio", 50019: "tab", 50020: "text", 50030: "document", 50031: "button"}
 P_TYPE, P_NAME, P_VALUE, P_SELECTED, P_TOGGLE, P_OLD_VALUE, P_OLD_STATE = 30003, 30005, 30045, 30079, 30086, 30093, 30096
 FEW = 10                # a page with fewer things than this was not read: Chrome gave only its outer shell
 ELEMENT, DESCENDANTS, SUBTREE = 1, 4, 7
@@ -159,9 +159,13 @@ class Desktop:
 
     # ---- contents ---------------------------------------------------------------------------------------
 
-    def _all(self, element, kind_id=None, scope=DESCENDANTS):
-        """The elements below ``element`` as Nodes, read in one call (thousands one by one would take minutes)."""
+    def _all(self, element, kind_id=None, scope=DESCENDANTS, inside=False):
+        """The elements below ``element`` as Nodes, read in one call (thousands one by one would take minutes).
+        ``inside``: also the words inside buttons and links. Chrome leaves them out of the normal view, because the
+        button's own name should say the same; a site can give the button another name than the word on it."""
         cache = self.uia.CreateCacheRequest()
+        if inside:
+            cache.TreeFilter = self.uia.RawViewCondition
         for prop in (P_TYPE, P_NAME, P_VALUE, P_SELECTED, P_TOGGLE, P_OLD_VALUE, P_OLD_STATE):
             cache.AddProperty(prop)
         want = self.uia.CreateTrueCondition() if kind_id is None else self.uia.CreatePropertyCondition(P_TYPE, kind_id)
@@ -217,7 +221,7 @@ class Desktop:
                 url, pages = pages[0].value, pages[:1]
             else:  # a Chrome that does not give the page's address; its own chrome:// pages are never the page
                 url, pages = bar, [d for d in documents if not re.match(r"[a-z-]+:", d.value, re.I)]
-            nodes = tuple(n for d in pages for n in self._all(d.element, scope=SUBTREE))
+            nodes = tuple(n for d in pages for n in self._all(d.element, scope=SUBTREE, inside=True))
             note = f"{len(nodes)} things read on the page, {len(documents)} documents in the window"
         except (self.com_error, ValueError) as e:  # the page changed while it was read
             url, nodes, note = "", (), f"the page could not be read ({' '.join(str(e).split())[:120]})"
@@ -230,8 +234,25 @@ class Desktop:
         boxes.sort(key=lambda e: "address" not in e.name.lower())
         return boxes[0].value if boxes else ""
 
+    def _around(self, element):
+        """The button around a word on the page; the word itself when there is none."""
+        around = element
+        for _ in range(5):
+            try:
+                # Chrome gives a button that opens a menu "expand" (10005) instead of "invoke" (10000).
+                if not around or around.GetCurrentPattern(10000) or around.GetCurrentPattern(10005):
+                    break
+                around = self.uia.RawViewWalker.GetParentElement(around)
+            except (self.com_error, ValueError):
+                return element
+        else:
+            return element
+        return around or element
+
     def press(self, node, hwnd, mouse=False):
         api = self.api
+        if node.kind in ("text", "other"):
+            node = replace(node, element=self._around(node.element))
         if not mouse:
             tick = ((10010, api.IUIAutomationSelectionItemPattern, "Select"),
                     (10015, api.IUIAutomationTogglePattern, "Toggle"))
@@ -327,12 +348,17 @@ class OwnChrome:
                                               chrome_path=chrome_path))
         self.desktop = desktop or Desktop()
         self.hwnd, self.only_ours = None, True
+        versions = [p.name for p in Path(self.exe).parent.glob("*.*.*.*") if re.match(r"\d+(\.\d+){3}$", p.name)]
+        self.version = max(versions, key=lambda v: [int(n) for n in v.split(".")], default="?")
 
     def open(self, url):
         """Show this address in a new window; the window opened before it is closed."""
         if self.desktop.locked():
             raise PortalError("The laptop's screen is locked. Unlock it, then click Fetch again.")
         earlier, before = self.hwnd, set(self.desktop.windows())
+        if earlier is None:
+            print(f"[chrome] version {self.version}, profile {self.profile}, "
+                  f"{'was already open' if before else 'started by the bot'}", flush=True)
         # The accessibility switch only counts when this starts Chrome; a Chrome that is open is asked (Desktop.wake).
         self.popen([self.exe, f"--profile-directory={self.profile}", "--force-renderer-accessibility", "--new-window",
                     url], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,

@@ -16,12 +16,12 @@ class Page:
     """Reverb's orders page in a stand-in Chrome window. ``states``: what each opening of the page shows."""
 
     def __init__(self, states=("open",), shop="wms-music", orders_ticked=True, download="orders.csv", no_export=False,
-                 only_mouse=False, asks=False, closes_after=None):
+                 only_mouse=False, asks=False, closes_after=None, export=(Node("button", " Export "),)):
         self.states, self.loads, self.shop, self.download = list(states), 0, shop, download
         self.box_open, self.clicks, self.no_export = False, [], no_export
         self.only_mouse, self.asks, self.closes_after = only_mouse, asks, closes_after
         self.radio = {"Orders": orders_ticked, "Payments & Refunds": not orders_ticked}
-        self.closed, self.waited, self.front = False, 0, 0
+        self.closed, self.waited, self.front, self.export = False, 0, 0, tuple(export)
 
     state = property(lambda self: self.states[min(max(self.loads, 1), len(self.states)) - 1])
 
@@ -51,7 +51,7 @@ class Page:
         if self.shop:
             nodes += [Node("link", "My shop", f"https://reverb.com/shop/{self.shop}")] * 2
         if not self.no_export:
-            nodes.append(Node("button", " Export "))
+            nodes += self.export
         if self.box_open:
             nodes += [Node("radio", name, on=on) for name, on in self.radio.items()]
             nodes.append(Node("button", "Download Export"))
@@ -62,7 +62,7 @@ class Page:
         self.clicks.append(node.name.strip())
         if node.kind == "radio":
             self.radio = {t: t == node.name for t in self.radio}
-        elif node.name.strip() == "Export" and (mouse or not self.only_mouse):
+        elif any(node is n for n in self.export) and (mouse or not self.only_mouse):
             self.box_open = not self.box_open
 
     def asks_where_to_save(self):
@@ -115,13 +115,24 @@ def test_export_orders_download(laptop):
     assert rp.saved_shop(laptop) == "wms-music"  # the first fetch remembers the shop, not the buyer's below
 
 
-def test_export_button_with_a_longer_name():
-    def found(*names):
-        node = rp.export_button(View(nodes=tuple(Node("button", n) for n in names)))
-        return node and node.name
-    assert found("Exported files", "Download Export", "Export orders") == "Export orders"
-    assert found("Export all", "Export") == "Export"
-    assert found("Download Export") is None
+@pytest.mark.parametrize("export", [
+    [Node("button", "Export orders")],
+    [Node("button", "Open menu"), Node("text", "Export")],               # another name, the word is inside the button
+    [Node("button", "Download icon Export"), Node("text", "Export")],
+    [Node("button", "Download Export")],                                 # named with its icon, as the button in the box
+    [Node("combobox", "Choose an export")],
+    [Node("other", "Export")],
+])
+def test_export_is_found_however_reverb_names_it(laptop, export):
+    page = Page(export=export)
+    assert fetch(laptop, page).exists()
+    assert len(page.clicks) == 2 and page.clicks[-1] == "Download Export"
+    assert "export" in page.clicks[0].lower()
+
+
+def test_other_words_are_not_the_export_button():
+    view = View(nodes=(Node("button", "Exported files"), Node("text", "How to export orders"), Node("link", "Export help")))
+    assert rp.export_button(view) is None
 
 
 def test_payments_and_refunds_ticked_is_changed_to_orders(laptop):
@@ -202,7 +213,9 @@ def test_a_slow_page_is_opened_once_more(laptop):
 def test_no_export_button_and_no_download(laptop, capsys):
     with pytest.raises(PortalError, match="Export button was not found.*reverb.com/my/selling/orders"):
         fetch(laptop, Page(no_export=True, shop=""))
-    assert "13 things read on the page. Buttons: Message Buyer" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "13 things read on the page. Buttons: Message Buyer\n" in out and "With the word Export: nothing" in out
+    assert "A buyer" not in out
     with pytest.raises(PortalError, match="No Reverb orders file came"):
         fetch(laptop, Page(download=None))
 

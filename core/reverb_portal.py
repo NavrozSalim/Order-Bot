@@ -28,7 +28,7 @@ PLEASE_WAIT_TRIES = 2
 SHOP_FILE = "shop.json"
 
 EXPORT = re.compile(r"^\s*Export\s*$", re.I)
-EXPORT_MORE = re.compile(r"^\s*Export\b", re.I)  # a longer name, such as "Export orders"
+EXPORT_WORD = re.compile(r"\bExport\b", re.I)  # a longer name: "Export orders", or with the name of its little icon
 ORDERS = re.compile(r"^\s*Orders\b", re.I)
 DOWNLOAD = re.compile(r"^\s*Download Export\s*$", re.I)
 BUTTONS = ("button", "link", "menuitem", "text", "other")
@@ -94,11 +94,19 @@ def past_the_problem(view):
 
 
 def export_button(view):
-    return view.find(EXPORT, *BUTTONS) or view.find(EXPORT_MORE, "button", "menuitem")
+    """The button with the word Export on it: by its name, else by the word itself (Reverb can name the button
+    differently), else by a name with the word in it. 'Download Export' last: that is the button inside the box, but
+    also what Export is called when the name of its download icon counts."""
+    longer = [n for n in view.nodes if n.kind in ("button", "menuitem", "combobox") and EXPORT_WORD.search(n.name)]
+    return view.find(EXPORT, *BUTTONS) or next((n for n in longer if not DOWNLOAD.search(n.name)), None) \
+        or next(iter(longer), None)
 
 
-def download_button(view):
-    return view.find(DOWNLOAD, *BUTTONS)
+def download_button(view, export=None):
+    found = [n for kind in BUTTONS for n in view.nodes if n.kind == kind and DOWNLOAD.search(n.name)]
+    if export is not None and DOWNLOAD.search(export.name):  # the first one is the Export button itself
+        found = found[1:]
+    return found[0] if found else None
 
 
 def _wait_for(page, find, seconds):
@@ -113,10 +121,12 @@ def _wait_for(page, find, seconds):
 
 
 def show_buttons(view):
-    """The names of the page's buttons on the bot's window, to see what Reverb changed. No links: they name buyers."""
+    """What the bot read, on its window, to see what Reverb changed. No links or other words: they name buyers."""
     names = list(dict.fromkeys(n.name[:40] for n in view.nodes if n.kind in ("button", "radio", "menuitem") and n.name))
     print(f"[reverb] {view.note or f'{len(view.nodes)} things read on the page'}. Buttons: "
           f"{', '.join(names[:40]) or 'none'}", flush=True)
+    export = list(dict.fromkeys(f"{n.kind} '{n.name[:60]}'" for n in view.nodes if EXPORT_WORD.search(n.name)))
+    print(f"[reverb] With the word Export: {', '.join(export[:12]) or 'nothing'}", flush=True)
 
 
 def no_export(view):
@@ -201,14 +211,14 @@ def download_export(page, export, dest_dir):
     button = None
     for mouse in (False, False, True):
         page.press(export, mouse)
-        button, view = _wait_for(page, download_button, 8)
+        button, view = _wait_for(page, lambda v, pressed=export: download_button(v, pressed), 8)
         if button is not None or page_state(view) not in ("open", "loading"):
             break
         export = export_button(view) or export
     if button is None:
         show_buttons(view)
         raise PortalError("'Download Export' did not show after clicking Export on Reverb. Nothing was fetched.")
-    button = download_button(choose_orders(page, view)) or button
+    button = download_button(choose_orders(page, view), export) or button
     before = page.files()
     page.press(button)
     path = page.take_download(before, is_orders_file, dest_dir, DOWNLOAD_SECONDS)
