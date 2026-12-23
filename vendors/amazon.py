@@ -631,7 +631,7 @@ class Amazon(Vendor):
             groups = {"": [dl.Option(-1, heading, when, dl.option_fee(heading), True)]}
         picked = []
         for n, (name, options) in enumerate(groups.items(), 1):
-            choice = dl.choose(options, today)
+            choice = dl.choose(options, today, late_ok=self.late_ok)
             if choice.option is None:
                 reason = choice.reason if len(groups) == 1 else f"shipment {n} of {len(groups)}: {choice.reason}"
                 return {"too_late": True, "reason": reason, "text": options[0].text}

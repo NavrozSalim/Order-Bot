@@ -299,7 +299,7 @@ class EbayAU(Ebay):
                 raise VendorError("no delivery date found at eBay checkout; not bought (the 7-day limit could not "
                                   "be checked); " + _where(page))
             options = [dl.Option(-1, text[:200], when, dl.option_fee(text), True)]
-        choice = dl.choose(options, today, limits=(DELIVERY_DAYS,))
+        choice = dl.choose(options, today, limits=(DELIVERY_DAYS,), late_ok=self.late_ok)
         if choice.option is None:
             return {"too_late": True, "reason": choice.reason, "text": options[0].text}
         opt = choice.option

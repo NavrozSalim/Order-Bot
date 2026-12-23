@@ -153,10 +153,10 @@ class CheckoutVendor(FakeVendor):
         return type(self).total
 
 
-def run(tmp_path, max_total="40.00", place=True):
+def run(tmp_path, max_total="40.00", place=True, late_ok=None):
     orders = write_xlsx(tmp_path / "o.xlsx", H["kogan"], [kogan_row("K1", "K-1")])
-    cols = ["SKU", "Vendor", "Vendor URL", "Vendor SKU", "Max Price", "Max Total"]
-    mp = write_xlsx(tmp_path / "m.xlsx", cols, [dict(zip(cols, ["K-1", "amazon_au", AMZ, "", None, max_total]))])
+    cols = ["SKU", "Vendor", "Vendor URL", "Vendor SKU", "Max Price", "Max Total"] + (["Late Delivery OK"] if late_ok else [])
+    mp = write_xlsx(tmp_path / "m.xlsx", cols, [dict(zip(cols, ["K-1", "amazon_au", AMZ, "", None, max_total, late_ok]))])
     acc = write_accounts(tmp_path / "acc.json")
     sess = FakeSession(PRODUCT_HTML)
     CheckoutVendor.submits = 0
@@ -194,6 +194,58 @@ def test_too_late_is_not_bought(tmp_path):
     out = run(tmp_path)
     row = sheet(out / "kogan-remaining.xlsx")[0]
     assert row["status"] == R.DELIVERY_TOO_LATE and "18 days" in row["error"] and CheckoutVendor.submits == 0
+
+
+# ---- Force process of a late delivery ------------------------------------------------------------------------
+def test_forced_late_takes_the_earliest_and_on_the_same_day_the_cheapest():
+    late = _opts("Tuesday 15 Dec FREE", "Monday 7 Dec $4.99", "Monday 7 Dec FREE")
+    assert dl.choose(late, TODAY).option is None
+    assert dl.choose(late, TODAY, late_ok=True).option.index == 2
+
+
+def test_forced_late_still_prefers_an_option_in_time():
+    options = _opts("Thursday 26 Nov FREE", "Friday 20 Nov $9.99", "Monday 7 Dec FREE")
+    assert dl.choose(options, TODAY, late_ok=True) == dl.choose(options, TODAY)
+
+
+def test_ebay_seven_day_limit_can_be_forced(monkeypatch):
+    from vendors.ebay_us import EbayUS
+    v = EbayUS(ACCOUNT)
+    v.check_item_count = lambda page, line: None
+    v.postage_rows = lambda page: [{"index": 0, "text": "Standard Friday 27 Nov FREE", "checked": True}]
+    got = v.choose_delivery(None, LINE, today=TODAY)
+    assert got["too_late"] and "(8 days); more than 7 days" in got["reason"]
+    v.late_ok = True
+    got = v.choose_delivery(None, LINE, today=TODAY)
+    assert (got["days"], got["fee"], got.get("too_late")) == (8, 0, None)
+
+
+class LateVendor(CheckoutVendor):
+    """No option in time: buys only when the late delivery was accepted."""
+    seen = []
+
+    def choose_delivery(self, page, line):
+        type(self).seen.append(self.late_ok)
+        if self.late_ok:
+            return {"date": date(2026, 12, 7), "days": 18, "fee": Decimal("0"), "text": "Monday 7 Dec FREE"}
+        return {"too_late": True, "reason": "earliest delivery is Mon 07 Dec 2026 (18 days)"}
+
+
+@pytest.mark.parametrize("cell, status", [("yes", R.PURCHASED), ("no", R.DELIVERY_TOO_LATE), (None, R.DELIVERY_TOO_LATE)])
+def test_only_a_yes_in_the_mapping_accepts_a_late_delivery(tmp_path, monkeypatch, cell, status):
+    monkeypatch.setitem(globals(), "CheckoutVendor", LateVendor)
+    LateVendor.seen, LateVendor.total = [], Decimal("33.95")
+    out = run(tmp_path, late_ok=cell)
+    row = sheet(out / ("kogan-done.xlsx" if status == R.PURCHASED else "kogan-remaining.xlsx"))[0]
+    assert row["status"] == status and LateVendor.seen == [cell == "yes"]
+    assert LateVendor.submits == (status == R.PURCHASED)
+
+
+def test_forced_late_still_stops_at_a_loss(tmp_path, monkeypatch):
+    monkeypatch.setitem(globals(), "CheckoutVendor", LateVendor)
+    LateVendor.total = Decimal("43.94")
+    row = sheet(run(tmp_path, late_ok="yes") / "kogan-remaining.xlsx")[0]
+    assert row["status"] == R.LOSS_AFTER_DELIVERY and LateVendor.submits == 0
 
 
 def test_unreadable_total_is_not_bought_when_max_total_is_set(tmp_path):

@@ -3,7 +3,8 @@
 Rules (counted from the day the bot buys):
   1. An option arriving within 8 days.
   2. If there is none, an option arriving within 15 days (the date is saved and shown on the Orders page).
-  3. Nothing within 15 days: do not buy; the order is shown for review.
+  3. Nothing within 15 days: do not buy; the order is shown for review. When the user then clicks Force process, the
+     earliest option is taken, whatever its date.
 Among the options inside the limit: the cheapest, then the earliest date, then the first one on the page
 (two options with the same date and price: the first).
 """
@@ -104,8 +105,9 @@ class Choice:
     reason: str = ""     # why nothing was picked
 
 
-def choose(options, today, limits=(PREFERRED_DAYS, MAX_DAYS)):
-    """Pick the delivery option by the rules above. ``limits``: the day limits tried in turn (eBay AU: (7,))."""
+def choose(options, today, limits=(PREFERRED_DAYS, MAX_DAYS), late_ok=False):
+    """Pick the delivery option by the rules above. ``limits``: the day limits tried in turn (eBay AU: (7,)).
+    ``late_ok`` (Force process): nothing inside the limits -> the earliest option instead of none."""
     if not options:
         return Choice(None, 0, "no delivery option with a date was found at checkout")
 
@@ -116,6 +118,9 @@ def choose(options, today, limits=(PREFERRED_DAYS, MAX_DAYS)):
         inside = [o for o in options if o.days(today) <= limit]
         if inside:
             return Choice(min(inside, key=key), limit)
+    if late_ok:
+        pick = min(options, key=lambda o: (o.date, key(o)))
+        return Choice(pick, pick.days(today))
     earliest = min(options, key=lambda o: (o.date, o.index))
     return Choice(None, 0, f"earliest delivery is {earliest.date:%a %d %b %Y} ({earliest.days(today)} days); "
                            f"more than {limits[-1]} days")

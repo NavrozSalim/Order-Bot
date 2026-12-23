@@ -330,3 +330,12 @@ def test_amazon_deliver_here_gone_after_ticking_is_not_an_error(monkeypatch):
     monkeypatch.setattr(amz.Amazon, "select_customer_address", staticmethod(lambda page, line: True))
     _amazon().deliver_to_customer(SimpleNamespace(url=""), SimpleNamespace())
     assert len(seen) == 2
+
+
+def test_a_late_delivery_is_accepted_only_when_every_item_of_the_order_was_forced():
+    from types import SimpleNamespace
+    yes, no = SimpleNamespace(late_ok=True), SimpleNamespace(late_ok=False)
+    vendor = SimpleNamespace()
+    for entries, want in (([yes, yes], True), ([yes, no], False), ([yes], True), ([no], False)):
+        pipeline._accept_late(vendor, entries)   # one vendor object buys several orders: set anew for each
+        assert vendor.late_ok is want

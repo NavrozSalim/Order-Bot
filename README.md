@@ -159,6 +159,8 @@ number `UNREAD` (so a rerun cannot buy it twice) and an error asking you to chec
   dry run). Days are counted from the day the bot buys:
   * The delivery option must arrive within 8 days; if none does, within 15 days (the date is saved and the Orders page
     shows it as later than 8 days). Nothing within 15 days: the line is `delivery_too_late` and nothing is bought.
+    **Force process** on the Orders page then sends `Late Delivery OK` = yes (7th mapping column): the earliest option is
+    taken, whatever its date (Amazon, eBay AU and US). Max Total still applies unless a loss was forced too.
   * Among the options inside the limit: the cheapest, then the earliest date, then the first one (two options with
     the same date and price: the first).
   * When Amazon asks how to pack, "Reduce packaging, dispatch in manufacturer's container" is selected.

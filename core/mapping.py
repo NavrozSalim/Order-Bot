@@ -35,6 +35,8 @@ HEADERS = ("sku", "vendor", "vendor url", "vendor sku")
 MAX_PRICE_HEADER = "max price"
 # Optional 6th column: the most the line may cost at checkout (items + delivery) and still make a profit.
 MAX_TOTAL_HEADER = "max total"
+# Optional 7th column, "yes" for Force process of a late delivery: the earliest option is taken, whatever its date.
+LATE_OK_HEADER = "late delivery ok"
 
 
 @dataclass(frozen=True)
@@ -45,6 +47,7 @@ class MapEntry:
     vendor_sku: str
     max_price: object = None  # Decimal per unit, or None when the mapping has no Max Price
     max_total: object = None  # Decimal for the whole line at checkout, or None (no profit guard)
+    late_ok: bool = False     # the user accepted a delivery later than the limit (Force process)
 
 
 def sku_key(sku):
@@ -77,9 +80,10 @@ def load_mapping(path, region):
         raise MappingError("mapping header row must be: SKU | Vendor | Vendor URL | Vendor SKU")
     has_max = len(header) > 4 and header[4] == MAX_PRICE_HEADER
     has_total = len(header) > 5 and header[5] == MAX_TOTAL_HEADER
+    has_late = len(header) > 6 and header[6] == LATE_OK_HEADER
     out = {}
     for n, row in enumerate(rows, start=2):
-        row = list(row) + [None] * 6
+        row = list(row) + [None] * 7
         sku, vendor, url, vsku = (_s(c) for c in row[:4])
         if not (sku or vendor or url or vsku):
             continue
@@ -109,5 +113,5 @@ def load_mapping(path, region):
         k = sku_key(sku)
         if k in out:
             raise MappingError(f"mapping row {n}: SKU {sku!r} appears more than once")
-        out[k] = MapEntry(sku, vendor, url, vsku, max_price, max_total)
+        out[k] = MapEntry(sku, vendor, url, vsku, max_price, max_total, has_late and _s(row[6]).casefold() == "yes")
     return out

@@ -824,6 +824,8 @@ class Vendor:
 
     reads_checkout_total = False  # True when read_checkout_total() works, so Max Total is enforced
 
+    late_ok = False  # set per order: the user accepted a late delivery (Force process), see core.delivery.choose
+
     def choose_delivery(self, page, line):
         """At checkout (after fill_shipping): pick the delivery option by the day rules (core.delivery).
 

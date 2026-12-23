@@ -348,6 +348,13 @@ def _check_and_add(at, line, entry, vendor, session, page, shot_base):
     return stock, None
 
 
+def _accept_late(vendor, entries):
+    """Force process: a delivery later than the limit is fine for this order (set or cleared for every order)."""
+    vendor.late_ok = bool(entries) and all(e.late_ok for e in entries)
+    if vendor.late_ok:
+        log.info("      Force process: a late delivery is accepted, the earliest one is taken if none is in time")
+
+
 def _process_once(line, mapping, account, vendor, store, place, lazy):
     res, entry = _precheck(line, mapping, account, vendor, store)
     if res is not None:
@@ -369,6 +376,7 @@ def _process_once(line, mapping, account, vendor, store, place, lazy):
         vendor.fill_shipping(page, line)
         # Checkout: delivery option by the day rules, packaging, then the Order Total against Max Total.
         at("checkout: delivery option")
+        _accept_late(vendor, [entry])
         delivery = vendor.choose_delivery(page, line) or {}
         if delivery:
             log.info("      delivery: %s", delivery.get("reason") or delivery.get("text") or delivery.get("date"))
@@ -552,6 +560,7 @@ def _process_cart(lines, mapping, account, vendor, store, place, lazy):
         at("checkout: shipping address", f"{len(cart)} items, {order.buy_qty} in all")
         vendor.fill_shipping(page, order)
         at("checkout: delivery option")
+        _accept_late(vendor, entries)
         delivery = vendor.choose_delivery(page, order) or {}
         if delivery:
             log.info("      delivery: %s", delivery.get("reason") or delivery.get("text") or delivery.get("date"))
