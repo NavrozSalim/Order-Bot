@@ -29,7 +29,7 @@ STDOUT_LIMIT = 20000
 KINDS = "run,fetch_orders,purchase,lookup_order,read_product"
 FETCH_KINDS = "fetch_orders"  # agent.json "fetch_only": this laptop downloads its own shop's orders and never buys
 REPORT_IN_SECONDS = 30        # during a fetch: tell the app the laptop is on
-UPDATE_CHECK_SECONDS = 1800   # agent.json "auto_update": look for a newer bot while waiting
+UPDATE_CHECK_SECONDS = 60     # agent.json "auto_update": look for a newer bot between orders
 EXIT_UPDATE = 75              # start.bat gets the new version and starts the bot again
 EXIT_ALREADY_RUNNING = 76     # start.bat closes
 ONE_BOT_PORT = 47613          # held while a fetch laptop's bot runs, so a second window does not start another
@@ -253,7 +253,7 @@ class Agent:
         return {"version": current_version(self.root), "cards": ",".join(n for n, c in cards.items() if c)}
 
     def update_due(self):
-        """True when the web app has a newer bot (one-click laptops, looked up every half hour while waiting)."""
+        """True when the web app has a newer bot (one-click laptops, looked up every minute, never during an order)."""
         if not self.cfg.get("auto_update") or time.monotonic() - self.update_checked < UPDATE_CHECK_SECONDS:
             return False
         self.update_checked = time.monotonic()
@@ -534,6 +534,9 @@ class Agent:
                      '(["au"] or ["us"]) on each.')
         failing = False
         while True:
+            if self.update_due():   # before the next order is taken, so waiting orders get the newest bot too
+                self.say("A newer version of the bot is ready: restarting with it.")
+                return EXIT_UPDATE
             try:
                 job = self.next_job()
                 if failing:
@@ -547,9 +550,6 @@ class Agent:
             if job:
                 self.run_one(job)
                 self.say("waiting for the next job...")
-            elif self.update_due():
-                self.say("A newer version of the bot is ready: restarting with it.")
-                return EXIT_UPDATE
             else:
                 self.sleep(self.cfg["poll_seconds"])
 

@@ -10,6 +10,7 @@ import io
 import json
 import subprocess
 import sys
+import time
 import zipfile
 from pathlib import Path
 
@@ -17,6 +18,8 @@ import requests
 
 ROOT = Path(__file__).resolve().parent
 VERSION_FILE = "version.txt"
+TRIED_FILE = "update_tried.txt"   # the version the running bot last restarted for
+RETRY_SECONDS = 1800              # that version did not get installed: restart for it again after half an hour
 # Files that belong to the laptop, never to the package.
 KEEP = {"agent.json", "portals.json", "accounts.json", "shop.json", ".env"}
 KEEP_FOLDERS = ("chrome-profiles/", "logs/", "work/", "output/")
@@ -44,12 +47,20 @@ def newest_version(cfg, http=requests):
 
 
 def update_waiting(cfg, root=ROOT, http=requests):
-    """True when the app has another bot version than this laptop. Any problem: False."""
+    """True when the running bot should restart for another version. Any problem: False. The version is noted, so an
+    update that cannot be installed (GitHub down, a broken package) does not restart the bot every minute."""
     try:
         newest = newest_version(cfg, http)
+        if not newest or newest == current_version(root):
+            return False
+        tried = Path(root) / TRIED_FILE
+        if tried.exists() and tried.read_text(encoding="utf-8").strip() == newest \
+                and 0 <= time.time() - tried.stat().st_mtime < RETRY_SECONDS:
+            return False
+        tried.write_text(newest, encoding="utf-8")
     except Exception:
         return False
-    return bool(newest) and newest != current_version(root)
+    return True
 
 
 def read_package(data):

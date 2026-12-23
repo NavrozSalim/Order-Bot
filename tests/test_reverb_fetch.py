@@ -295,6 +295,45 @@ def test_restarts_for_a_new_version_only_when_it_updates_itself(tmp_path):
     assert other.update_due() is False
 
 
+class NewBot(Http):
+    """The app has bot version bbb..., and an order is waiting."""
+    asked_for_jobs = 0
+
+    def get(self, url, **k):
+        if "next-job" in url:
+            self.asked_for_jobs += 1
+        data = {"version": "b" * 40} if url.endswith("/version/") else {"job_id": "1"}
+        return type("R", (), {"status_code": 200, "raise_for_status": lambda s: None, "json": lambda s: data})()
+
+
+def test_a_waiting_order_gets_the_new_bot_and_it_is_looked_for_every_minute(tmp_path):
+    (tmp_path / "version.txt").write_text("a" * 40)
+    http = NewBot()
+    agent = fetch_agent(tmp_path, http, auto_update=True)
+    agent.update_checked -= 30
+    assert agent.update_due() is False
+    agent.update_checked -= 31
+    assert agent.loop() == 75 and http.asked_for_jobs == 0
+
+
+def test_an_update_that_does_not_install_restarts_the_bot_only_every_half_hour(tmp_path):
+    import os
+    import time
+
+    from laptop_update import TRIED_FILE, update_waiting
+    (tmp_path / "version.txt").write_text("a" * 40)
+    look = lambda http: update_waiting({"server": "https://s", "token": "t"}, tmp_path, http)  # noqa: E731
+    assert look(NewBot()) is True
+    assert look(NewBot()) is False      # restarted, still the old version: not again every minute
+    newer = NewBot()
+    newer.get = lambda url, **k: type("R", (), {"raise_for_status": lambda s: None, "json": lambda s: {"version": "c" * 40}})()
+    assert look(newer) is True          # another push is taken at once
+    os.utime(tmp_path / TRIED_FILE, (time.time() - 1801,) * 2)
+    assert look(newer) is True
+    (tmp_path / "version.txt").write_text("c" * 40)
+    assert look(newer) is False
+
+
 def test_a_long_fetch_keeps_telling_the_app_the_laptop_is_on(tmp_path, monkeypatch):
     import threading
 

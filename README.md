@@ -248,9 +248,10 @@ laptop awake and unlocked) and **<account> Reverb sign-in** (opens Reverb in tha
   never solves a check or types a password.
 - **Wrong shop:** the first sign-in is remembered in `shop.json`; another shop stops the fetch. The app also refuses a
   file whose orders belong to another store.
-- **Updates:** the app hands out the newest `main` of this repo, and the laptop installs it when it is idle
-  (`laptop_update.py`). So a push to `main` reaches every fetch laptop by itself. `agent.json`, `shop.json` and the
-  logs are kept.
+- **Updates:** the app hands out the newest `main` of this repo. The laptop looks every minute, never during a job, and
+  restarts with it (`laptop_update.py`), so a push to `main` reaches every one-click laptop by itself in about 2
+  minutes. A version that cannot be installed is tried again after half an hour. `agent.json`, `shop.json` and the logs
+  are kept.
 - **New laptop for an account:** download a new setup file. The old laptop stops working at once.
 
 ## One-click buying laptop (US)

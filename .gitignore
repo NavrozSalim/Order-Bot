@@ -18,4 +18,5 @@ logs/
 # one-click fetch laptops: the shop it is tied to, the installed version, half-written updates
 shop.json
 version.txt
+update_tried.txt
 *.new
