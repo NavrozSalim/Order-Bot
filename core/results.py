@@ -50,6 +50,8 @@ class LineResult:
     checkout_total: object = ""
     # --read-products: the unit price shown on the product page (stock_seen holds the stock).
     vendor_price: object = ""
+    # What a bought line was paid with: "Card-1234" (last 4 digits) or "PayPal"; blank when the bot did not choose it.
+    paid_with: str = ""
 
 
 COLUMNS = [f.name for f in fields(LineResult)]

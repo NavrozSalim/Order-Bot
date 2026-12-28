@@ -154,13 +154,14 @@ def change_card(monkeypatch, page, digits="4002"):
     v.store_name = "INHA"
     v.guard = lambda page: None
     v.pay_with_store_card(page, None)
+    return v
 
 
 def test_card_list_that_opens_late_is_waited_for(monkeypatch):
     """Order 27103868: Amazon had not drawn the saved cards yet when the bot looked for the store's card."""
     for opens_after in (0, 6000, 25000):
         page = Checkout(opens_after=opens_after)
-        change_card(monkeypatch, page)
+        assert change_card(monkeypatch, page).paid_with == "Card-4002"   # for the web app's Excel export
         assert page.paying == "4002"
         assert page.clicks.count("4002") == 1 and "#placeOrder" not in page.clicks
 
@@ -169,6 +170,11 @@ def test_change_is_clicked_again_when_nothing_opened(monkeypatch):
     page = Checkout(dead_clicks=2)
     change_card(monkeypatch, page)
     assert page.clicks == ["#payChangeButtonId"] * 3 + ["4002", amazon.PAYMENT_CONTINUE[0]] and page.paying == "4002"
+
+
+def test_the_card_that_was_already_chosen_is_noted_too(monkeypatch):
+    page = Checkout()
+    assert change_card(monkeypatch, page, digits="4029").paid_with == "Card-4029" and page.clicks == []
 
 
 def test_a_card_that_is_not_saved_names_the_cards_that_are(monkeypatch):

@@ -178,6 +178,15 @@ def test_profit_ok_buys_and_records_delivery(tmp_path):
     assert row["delivery_fee"] == 0 and row["checkout_total"] == 33.95
 
 
+def test_the_card_a_bought_line_was_paid_with_is_in_the_result(tmp_path, monkeypatch):
+    CheckoutVendor.delivery, CheckoutVendor.total = IN_8, Decimal("33.95")
+    monkeypatch.setattr(CheckoutVendor, "submit_order", lambda self, page: setattr(self, "paid_with", "Card-1234"))
+    (tmp_path / "again").mkdir()
+    assert sheet(run(tmp_path) / "kogan-done.xlsx")[0]["paid_with"] == "Card-1234"
+    monkeypatch.setattr(CheckoutVendor, "submit_order", lambda self, page: None)
+    assert not sheet(run(tmp_path / "again") / "kogan-done.xlsx")[0]["paid_with"]      # the bot did not choose the card
+
+
 def test_delivery_fee_that_makes_a_loss_is_not_bought(tmp_path):
     CheckoutVendor.delivery = {**IN_8, "fee": Decimal("9.99"), "text": "Wednesday 25 Nov $9.99"}
     CheckoutVendor.total = Decimal("43.94")

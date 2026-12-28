@@ -416,6 +416,7 @@ class EbayUS(EbayAU):
         else:
             how = payment_setting()
             if how == "paypal":
+                self.paid_with = "PayPal"
                 return super().submit_order(page)
             digits = re.sub(r"\D", "", how)
         if len(digits) != 4:

@@ -168,7 +168,8 @@ number `UNREAD` (so a rerun cannot buy it twice) and an error asking you to chec
     web app so the order keeps a profit). Above it: `loss_after_delivery`, nothing is bought, and the Orders page shows
     the loss for review (Force process buys it anyway and sends no Max Total). An unreadable Order Total with a
     Max Total set fails the line.
-  * Result columns `delivery_date`, `delivery_days`, `delivery_fee`, `delivery_text`, `checkout_total` go back to the
+  * Result columns `delivery_date`, `delivery_days`, `delivery_fee`, `delivery_text`, `checkout_total` and `paid_with`
+    ("Card-" and the last 4 digits of the card the bot chose, or "PayPal"; for the Excel export) go back to the
     web app, which shows the arrival date on the order.
 * **Vendor selectors are best-effort.** They were written without access to logged-in vendor pages and will need
   adjusting in `vendors/*.py` on the first supervised dry-runs (Costco, Costway and Vevor often show no stock number,

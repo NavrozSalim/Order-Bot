@@ -136,6 +136,7 @@ def _result(line, status, entry=None, stock="", number="", error="", shot="", de
     res.delivery_fee = "" if d.get("fee") is None else float(d["fee"])
     res.delivery_text = (d.get("text") or "")[:200]
     res.checkout_total = "" if d.get("checkout_total") is None else float(d["checkout_total"])
+    res.paid_with = d.get("paid_with") or ""
     return res
 
 
@@ -373,6 +374,7 @@ def _process_once(line, mapping, account, vendor, store, place, lazy):
         if problem is not None:
             return problem
         at("checkout: shipping address")
+        vendor.paid_with = ""
         vendor.fill_shipping(page, line)
         # Checkout: delivery option by the day rules, packaging, then the Order Total against Max Total.
         at("checkout: delivery option")
@@ -397,6 +399,7 @@ def _process_once(line, mapping, account, vendor, store, place, lazy):
             return _result(line, R.READY, entry, stock, delivery=delivery)
         at("place order")
         vendor.submit_order(page)
+        delivery["paid_with"] = getattr(vendor, "paid_with", "")
         at("read order number")
         try:
             number = vendor.read_order_number(page)
@@ -558,6 +561,7 @@ def _process_cart(lines, mapping, account, vendor, store, place, lazy):
                         results[other.key] = _held(other, oentry, stocks.get(other.key, ""), why)
                 return [results[l.key] for l in lines]
         at("checkout: shipping address", f"{len(cart)} items, {order.buy_qty} in all")
+        vendor.paid_with = ""
         vendor.fill_shipping(page, order)
         at("checkout: delivery option")
         _accept_late(vendor, entries)
@@ -584,6 +588,7 @@ def _process_cart(lines, mapping, account, vendor, store, place, lazy):
             return [results[l.key] for l in lines]
         at("place order")
         vendor.submit_order(page)
+        delivery["paid_with"] = getattr(vendor, "paid_with", "")
         at("read order numbers")
         try:
             numbers = vendor.read_order_numbers(page, entries)

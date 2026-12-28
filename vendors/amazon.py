@@ -202,6 +202,7 @@ class Amazon(Vendor):
             return
         if card_shown(_payment_text(page), digits):
             log.info("      review page pays with the card ending in %s (store %s)", digits, self.store_name)
+            self.paid_with = f"Card-{digits}"
             return
         log.info("      review page shows %r, not the card ending in %s (store %s): change the payment method",
                  _payment_text(page)[:120], digits, self.store_name)

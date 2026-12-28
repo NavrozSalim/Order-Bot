@@ -615,6 +615,7 @@ class Vendor:
         return None
 
     store_name = ""             # the web app store this run buys for (--store-name): picks the store's card
+    paid_with = ""              # this order: "Card-1234" or "PayPal", for the web app's Excel export
 
     def store_card(self):
         """Last 4 digits of the card this store pays with (agent.json "store_cards"), or "" when none is set."""
@@ -634,6 +635,7 @@ class Vendor:
                 state = ""   # the page is just loading
             if state == "checked" or state == "tile" and clicks:
                 log.info("      pay with the card ending in %s", digits)
+                self.paid_with = f"Card-{digits}"
                 return
             if state in ("marked", "tile"):
                 if clicks >= CARD_CLICKS:
