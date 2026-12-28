@@ -19,6 +19,14 @@ function resolveRelativeCsvDate(raw) {
   return trimmed;
 }
 
+// "Dec 31" read in January is last year's, "Jan 3" read in December next year's.
+function withNearestYear(text) {
+  const now = new Date();
+  const gap = (y) => Math.abs(new Date(`${text}, ${y}`) - now);
+  const year = [now.getFullYear() - 1, now.getFullYear(), now.getFullYear() + 1].sort((a, b) => gap(a) - gap(b))[0];
+  return `${text}, ${year}`;
+}
+
 function formatCsvDate(rawDate, dateFormat) {
   const trimmed = resolveRelativeCsvDate(rawDate);
   if (!trimmed || !dateFormat || dateFormat === 'original') {
@@ -43,7 +51,7 @@ function formatCsvDate(rawDate, dateFormat) {
     } else {
       const noYearA = trimmed.match(/^(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+(\d{1,2})$/i);
       const noYearB = trimmed.match(/^(\d{1,2})\s+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?$/i);
-      const candidateStr = noYearA || noYearB ? `${trimmed}, ${new Date().getFullYear()}` : trimmed;
+      const candidateStr = noYearA || noYearB ? withNearestYear(trimmed) : trimmed;
       const parsed = new Date(candidateStr);
       if (!Number.isNaN(parsed.getTime())) {
         year = parsed.getFullYear();

@@ -17,22 +17,35 @@ from core.portal import PortalError
 HEADER = "Order ID,Order Date,Ship By Date,Status,Buyer Name,Street Address,City,State,ZIP Code,Country,SKU\n"
 EXTENSION = Path(ep.__file__).parents[1] / "etsy-extension"
 DONE = "SellerPilot done: 3 open orders saved."
+SHIPPED_DONE = "SellerPilot done: 2 shipped orders saved."
+ROW = "{},27/12/2026,,{},Test Buyer,12 Main St,Springfield,IL,62704,United States,A1\n"
 
 
 class Page:
     """Etsy's orders page. ``states``: what each opening shows. ``lines``: the extension's line after the press, one
-    per look; the file comes when the line says done."""
+    per look; the file comes when the line says done. ``shipped``: the same for the Completed tab, which opens after the
+    open orders (its state, the button's name, its lines and the orders in its file)."""
 
     def __init__(self, states=("open",), lines=("SellerPilot working: looking for orders", DONE), extension=True,
-                 download="etsy-orders-2026-12-23.csv", only_mouse=False, asks=False, header=HEADER):
+                 download="etsy-orders-2026-12-23.csv", only_mouse=False, asks=False, header=HEADER, rows="", shipped=None):
         self.states, self.loads, self.lines, self.extension = list(states), 0, list(lines), extension
-        self.download, self.only_mouse, self.asks, self.header = download, only_mouse, asks, header
+        self.download, self.only_mouse, self.asks, self.header, self.rows = download, only_mouse, asks, header, rows
         self.running, self.presses, self.closed, self.waited, self.front = False, [], False, 0, 0
+        self.button, self.completed = "SellerPilot: download open orders", False
+        self.shipped = {"state": "open", "button": "SellerPilot: download shipped orders", "lines": [SHIPPED_DONE],
+                        "rows": "", **(shipped or {})}
 
-    state = property(lambda self: self.states[min(max(self.loads, 1), len(self.states)) - 1])
+    state = property(lambda self: self.shipped["state"] if self.completed else
+                     self.states[min(max(self.loads, 1), len(self.states)) - 1])
 
     def open(self, url):
-        assert url == ep.ORDERS_URL
+        if url == ep.SHIPPED_URL:
+            assert self.presses  # never before the open orders are saved
+            self.completed, self.running, self.presses = True, False, []
+            self.button, self.lines, self.rows = (self.shipped[k] for k in ("button", "lines", "rows"))
+            self.download = "etsy-shipped-orders-2026-12-23.csv"
+            return
+        assert url == ep.ORDERS_URL and not self.completed
         self.loads += 1
 
     def look(self):
@@ -51,11 +64,11 @@ class Page:
                 line = self.lines[0]
                 if len(self.lines) > 1:
                     self.lines.pop(0)
-            nodes += [Node("button", "SellerPilot: download open orders"), Node("text", line)]
+            nodes += [Node("button", self.button), Node("text", line)]
         return View("etsy.com/your/orders/sold", "Orders", tuple(nodes))
 
     def press(self, node, mouse=False):
-        assert node.name == "SellerPilot: download open orders"
+        assert node.name == self.button
         self.presses.append(mouse)
         self.running = self.running or mouse or not self.only_mouse
 
@@ -69,7 +82,7 @@ class Page:
         if self.download is None or not self.running or "done" not in self.lines[0]:
             return None
         path = dest_dir / self.download
-        path.write_text(self.header, encoding="utf-8-sig")
+        path.write_text(self.header + self.rows, encoding="utf-8-sig")
         return path if wanted(path) else None
 
     def wait_for_timeout(self, ms):
@@ -102,7 +115,7 @@ def test_presses_the_button_and_takes_the_file(laptop):
     page = Page()
     path, note = fetch(laptop, page)
     assert path.name == "etsy-orders-2026-12-23.csv" and note == ""
-    assert (page.loads, page.presses, page.front) == (1, [False], 1)
+    assert (page.loads, page.presses, page.front) == (1, [False], 2)  # the open orders, then the Completed tab
 
 
 def test_left_out_orders_are_told(laptop):
@@ -110,9 +123,43 @@ def test_left_out_orders_are_told(laptop):
     assert note == "Left out 1: 3456789012 (no ZIP code)."
 
 
+def test_shipped_orders_of_the_last_days_go_in_the_same_file(laptop):
+    page = Page(rows=ROW.format("1001", "Open") + ROW.format("1002", "Open"), shipped={
+        "rows": ROW.format("1002", "Completed") + ROW.format("1003", "Shipped") + ROW.format("1003", "Shipped"),
+        "lines": [SHIPPED_DONE + " Left out 1: 3456789016 (no name)."]})
+    path, note = fetch(laptop, page)
+    lines = path.read_text(encoding="utf-8-sig").splitlines()
+    assert lines[0] == HEADER.strip()
+    # 1002 was shipped while the open orders were read: it is in the file once.
+    assert [(row.split(",")[0], row.split(",")[3]) for row in lines[1:]] == [
+        ("1001", "Open"), ("1002", "Open"), ("1003", "Shipped"), ("1003", "Shipped")]
+    assert note == "Shipped orders: Left out 1: 3456789016 (no name)."
+    assert [p.name for p in path.parent.iterdir()] == [path.name]  # the second file does not stay behind
+
+
+@pytest.mark.parametrize("shipped, says", [
+    ({"state": "signed out"}, "Etsy is signed out"),
+    ({"state": "human check"}, "check that you are human"),
+    ({"button": "SellerPilot: download open orders"}, "Close all Chrome windows"),  # the extension before 1.2.0
+    ({"button": "Something else"}, "the Completed tab did not open"),
+    ({"lines": ["SellerPilot problem: Chrome did not save the file."]}, "were not read this time."),
+    ({"lines": ["SellerPilot working: reading order 2 of 9 on page 1"]}, "were not read this time."),
+])
+def test_open_orders_are_sent_when_the_shipped_ones_cannot_be_read(laptop, shipped, says):
+    told = []
+    attention.set_notifier(told.append)
+    try:
+        path, note = fetch(laptop, Page(rows=ROW.format("1001", "Open"), shipped=shipped))
+    finally:
+        attention.set_notifier(None)
+    assert "1001,27/12/2026" in path.read_text(encoding="utf-8-sig")
+    assert note.startswith("Etsy orders of the last 2 days that are already shipped were not read this time") and says in note
+    assert not any(told) and [p.name for p in path.parent.iterdir()] == [path.name]  # nobody is called to the laptop
+
+
 def test_a_button_that_only_takes_the_mouse(laptop):
     page = Page(only_mouse=True)
-    assert fetch(laptop, page) and page.presses == [False, True]
+    assert fetch(laptop, page) and page.presses == [False, True] and page.completed
     never = Page(lines=["SellerPilot ready: open orders only"])
     with pytest.raises(PortalError, match="did not start"):
         fetch(laptop, never)
@@ -241,6 +288,8 @@ def test_setup_script_uses_the_same_codes():
 def test_extension_and_bot_use_the_same_words():
     js = (EXTENSION / "page-button.js").read_text(encoding="utf-8")
     assert ep.BUTTON.match(re.search(r"const BUTTON = '(.+)';", js)[1])
+    assert ep.SHIPPED_BUTTON.match(re.search(r"const SHIPPED_BUTTON = '(.+)';", js)[1])
+    assert "const SHIPPED_DAYS = 2;" in js  # the web app takes the same days (FETCH_SHIPPED_DAYS)
     states = set(re.findall(r"say\('(\w+)'", js))
     assert states == {"ready", "working", "done", "problem"}
     assert all(ep.LINE.match(f"SellerPilot {s}: x") for s in states)
@@ -248,7 +297,7 @@ def test_extension_and_bot_use_the_same_words():
     manifest = json.loads((EXTENSION / "manifest.json").read_text(encoding="utf-8"))
     for name in manifest["content_scripts"][0]["js"] + [manifest["background"]["service_worker"]]:
         assert (EXTENSION / name).is_file()
-    assert ep.ORDERS_URL.startswith("https://www.etsy.com/your/orders")
+    assert all(url.startswith("https://www.etsy.com/your/orders") for url in (ep.ORDERS_URL, ep.SHIPPED_URL))
     assert "saveAs: false" in (EXTENSION / "background.js").read_text(encoding="utf-8")
 
 
@@ -277,6 +326,33 @@ console.log(JSON.stringify({
     row('8', { buyerName: 'Unknown Buyer' })]),
 }));
 """
+
+
+DATES = r"""
+const fs = require('fs');
+const [file, content] = ['orders-file.js', 'content.js'].map((n) => fs.readFileSync(process.argv[1] + '/' + n, 'utf8'));
+const cut = content.slice(content.indexOf('  function resolveRelativeDate('), content.indexOf('  function normalizeDateRange('));
+const press = content.match(/const NEVER_PRESS = (.*);/)[1];
+const RealDate = Date;
+const on = (today) => {
+  class Day extends RealDate { constructor(...a) { a.length ? super(...a) : super(today + 'T12:00:00'); } }
+  const iso = new Function('Date', cut + ';return parseOrderDateToIso')(Day);
+  const csv = new Function('Date', file + ';return formatCsvDate')(Day);
+  return ['Dec 31', '31 Dec', 'Jan 3', 'Dec 31, 2025'].map((d) => [iso(d), csv(d, 'YYYY-MM-DD')]);
+};
+console.log(JSON.stringify({ january: on('2027-01-02'), december: on('2026-12-28'),
+  never: ['Refund', 'Mark as complete', 'Complete order', 'Buy shipping label', 'Update', 'Cancel', 'Message buyer'].map((t) => eval(press).test(t)),
+  may: ['View order', 'Order details', '#3456789012'].map((t) => eval(press).test(t)) }));
+"""
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="needs Node to run the extension's own code")
+def test_dates_without_a_year_and_buttons_that_are_never_pressed():
+    out = subprocess.run(["node", "-e", DATES, str(EXTENSION)], capture_output=True, text=True, check=True).stdout
+    got = json.loads(out)
+    assert got["january"] == [["2026-12-31"] * 2, ["2026-12-31"] * 2, ["2027-01-03"] * 2, ["2025-12-31"] * 2]
+    assert got["december"] == [["2026-12-31"] * 2, ["2026-12-31"] * 2, ["2027-01-03"] * 2, ["2025-12-31"] * 2]
+    assert all(got["never"]) and not any(got["may"])
 
 
 @pytest.mark.skipif(not shutil.which("node"), reason="needs Node to run the extension's own code")

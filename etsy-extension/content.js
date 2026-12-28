@@ -25,6 +25,9 @@
 
   const US_COUNTRY = /^(?:United States(?: of America)?|USA?)$/i;
 
+  // Buttons that change something on Etsy or leave the orders page: never pressed to open an order.
+  const NEVER_PRESS = /order\s*history|cancel|message|contact|print|track|more\s*actions|refund|mark|complete|ship|label|buy|pay|update|edit|delete|archive|review|note|gift|help|report/i;
+
   function hasFullAddress(a) {
     return Boolean(a && a.line1 && a.city && a.state && a.zip);
   }
@@ -157,6 +160,13 @@
     return trimmed;
   }
 
+  // "Dec 31" without a year, read in January, is last year's: the year that puts the date closest to today.
+  function nearestYear(month, day) {
+    const now = new Date();
+    const gap = (y) => Math.abs(new Date(y, month - 1, day) - now);
+    return [now.getFullYear() - 1, now.getFullYear(), now.getFullYear() + 1].sort((a, b) => gap(a) - gap(b))[0];
+  }
+
   function parseOrderDateToIso(rawDate) {
     const trimmed = resolveRelativeDate(rawDate).trim();
     if (!trimmed) return '';
@@ -197,7 +207,7 @@
     if (monFirst) {
       const m = months[monFirst[1].toLowerCase().slice(0, 3)];
       const d = parseInt(monFirst[2], 10);
-      const y = monFirst[3] ? parseInt(monFirst[3], 10) : new Date().getFullYear();
+      const y = monFirst[3] ? parseInt(monFirst[3], 10) : nearestYear(m, d);
       if (m && d >= 1 && d <= 31) {
         return `${String(y).padStart(4, '0')}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
       }
@@ -209,7 +219,7 @@
     if (dayFirst) {
       const d = parseInt(dayFirst[1], 10);
       const m = months[dayFirst[2].toLowerCase().slice(0, 3)];
-      const y = dayFirst[3] ? parseInt(dayFirst[3], 10) : new Date().getFullYear();
+      const y = dayFirst[3] ? parseInt(dayFirst[3], 10) : nearestYear(m, d);
       if (m && d >= 1 && d <= 31) {
         return `${String(y).padStart(4, '0')}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
       }
@@ -2316,8 +2326,7 @@
             if (el === trigger) return false;
             const href = (el.getAttribute('href') || '').toLowerCase();
             if (href.includes('/listing/') || href.includes('/tools/listings/') || el.getAttribute('target') === '_blank') return false;
-            const t = cleanText(el).toLowerCase();
-            return !/order\s*history|cancel|message|print|track/.test(t);
+            return !NEVER_PRESS.test(`${cleanText(el)} ${el.getAttribute('aria-label') || ''} ${el.getAttribute('title') || ''}`);
           });
           if (anyRowBtn) anyRowBtn.click();
         }
@@ -2370,11 +2379,19 @@
     return String(t || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
   }
 
+  // Set for the shipped orders of the last days: the list's own date decides, an order is not opened to find its date.
+  let recentOnly = false;
+
+  function outsideDates(row, dateFrom, dateTo) {
+    if (!dateFrom && !dateTo) return false;
+    if (!parseOrderDateToIso(row.orderDate)) return recentOnly;
+    return !isOrderDateInRange(row.orderDate, dateFrom, dateTo);
+  }
+
   async function clickOrdersForDetails(rows, cards, pageNum, dateFrom, dateTo) {
     const cardByOrderId = new Map();
     for (const c of cards) cardByOrderId.set(c.orderId, c.card);
     const allPageIds = cards.map((c) => c.orderId);
-    const hasDateFilter = Boolean(dateFrom || dateTo);
 
     const rowCountsByOrderId = new Map();
     const rowQtySumByOrderId = new Map();
@@ -2386,9 +2403,7 @@
     const targetOrderIds = [];
     const seen = new Set();
     for (const r of rows) {
-      if (hasDateFilter && parseOrderDateToIso(r.orderDate) && !isOrderDateInRange(r.orderDate, dateFrom, dateTo)) {
-        continue;
-      }
+      if (outsideDates(r, dateFrom, dateTo)) continue;
       const card = cardByOrderId.get(r.orderId);
       const countForOrder = rowCountsByOrderId.get(r.orderId) || 1;
       const qtySumForOrder = rowQtySumByOrderId.get(r.orderId) || 1;
@@ -2705,7 +2720,6 @@
   async function enrichMissingRows(rows, cards, { autoClickOrders, isLiveDoc, pageNum, dateFrom, dateTo }) {
     const cardByOrderId = new Map();
     for (const c of cards) cardByOrderId.set(c.orderId, c.card);
-    const hasDateFilter = Boolean(dateFrom || dateTo);
     const rowCounts = new Map();
     const rowQtySums = new Map();
     for (const r of rows) {
@@ -2716,9 +2730,7 @@
     const missingOrderIds = [];
     const seenNeed = new Set();
     for (const r of rows) {
-      if (hasDateFilter && parseOrderDateToIso(r.orderDate) && !isOrderDateInRange(r.orderDate, dateFrom, dateTo)) {
-        continue;
-      }
+      if (outsideDates(r, dateFrom, dateTo)) continue;
       const incomplete =
         isInvalidBuyerName(r.buyerName) ||
         !r.shipAddressLine1 ||
@@ -2853,7 +2865,9 @@
     statusFilter,
     dateFrom = '',
     dateTo = '',
+    onlyRecent = false,
   }) {
+    recentOnly = onlyRecent;
     jsonEndpointBroken = false;
     cachedJsonTemplate = '';
     const { from: normFrom, to: normTo } = normalizeDateRange(dateFrom, dateTo);
@@ -2923,7 +2937,7 @@
       });
 
       if (!autoPaginate || pagesScanned >= maxPages) break;
-      if (normFrom && sawDateAtOrAfterFrom && pageValidDates > 0 && pageDatesAllOlderThanFrom) {
+      if (normFrom && (sawDateAtOrAfterFrom || recentOnly) && pageValidDates > 0 && pageDatesAllOlderThanFrom) {
         break;
       }
 

@@ -1,4 +1,5 @@
-// The button on Etsy's orders page: one press saves the open orders as a CSV in Downloads.
+// The button on Etsy's orders page: one press saves the open orders as a CSV in Downloads. On the Completed tab it saves
+// the orders of the last days that are already shipped, for the ones the web app does not have yet.
 // The SellerPilot fetch bot presses it by its name and reads the line next to it, so keep both texts as they are
 // (core/etsy_portal.py in the Order bot).
 (() => {
@@ -6,6 +7,9 @@
   window.__SELLERPILOT_BUTTON__ = true;
 
   const BUTTON = 'SellerPilot: download open orders';
+  const SHIPPED_BUTTON = 'SellerPilot: download shipped orders';
+  const SHIPPED_DAYS = 2;
+  const SHIPPED_PAGES = 5;
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   let busy = false;
 
@@ -27,9 +31,17 @@
     line.textContent = `SellerPilot ${state}: ${text}`;
   }
 
-  // The Completed and Canceled tabs list orders that must never be bought.
-  function onOpenOrders() {
-    return !/complete|cancel/i.test(location.pathname + location.search);
+  // Which orders this tab lists: 'open', 'shipped' (Completed) or '' (Canceled: never saved).
+  function tab() {
+    const at = location.pathname + location.search;
+    if (/cancel/i.test(at)) return '';
+    return /complete/i.test(at) ? 'shipped' : 'open';
+  }
+
+  function dayFromNow(days) {
+    const now = new Date();
+    const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() + days);
+    return [d.getFullYear(), d.getMonth() + 1, d.getDate()].map((n) => String(n).padStart(2, '0')).join('-');
   }
 
   window.addEventListener('orderharvest-progress', (e) => {
@@ -40,8 +52,8 @@
       : `page ${p.pagesScanned} read`);
   });
 
-  function saveFile(csvText) {
-    const filename = `etsy-orders-${new Date().toISOString().slice(0, 10)}.csv`;
+  function saveFile(csvText, name) {
+    const filename = `${name}-${new Date().toISOString().slice(0, 10)}.csv`;
     return new Promise((resolve, reject) => {
       chrome.runtime.sendMessage({ type: 'DOWNLOAD_CSV', filename, csvText }, (res) => {
         const problem = chrome.runtime.lastError?.message || (res && res.ok ? '' : res?.error || 'no answer');
@@ -53,10 +65,12 @@
 
   async function run() {
     if (busy) return;
-    if (!onOpenOrders()) {
-      say('problem', 'open the New orders tab first. Orders here are completed or canceled.');
+    const kind = tab();
+    if (!kind) {
+      say('problem', 'open the New orders tab first. Orders here are canceled.');
       return;
     }
+    const shipped = kind === 'shipped';
     busy = true;
     button.disabled = true;
     say('working', 'looking for orders');
@@ -64,15 +78,18 @@
       const harvest = window.__ORDER_HARVEST__;
       const defaults = window.ORDER_HARVEST_DEFAULTS;
       for (let i = 0; i < 40 && !harvest.countOrders(); i++) await wait(500);  // the list builds itself after loading
-      const found = await harvest.scrapeOrders({
+      const found = await harvest.scrapeOrders(shipped ? {
+        autoPaginate: true, autoClickOrders: true, maxPages: SHIPPED_PAGES, statusFilter: 'completed',
+        dateFrom: dayFromNow(-SHIPPED_DAYS), dateTo: dayFromNow(1), onlyRecent: true,
+      } : {
         autoPaginate: true, autoClickOrders: true, maxPages: defaults.maxPages || 10, statusFilter: 'open',
       });
       const { rows, orders, leftOut } = completeOrders(found.rows);
       if (!found.rows.length && !found.rawRowsCount && /#\s?\d{9,12}\b/.test(document.body.innerText)) {
         throw new Error('there are orders on the page, but they could not be read. Etsy may have changed its page.');
       }
-      await saveFile(buildCsv(rows, defaults.columns, ',', true, 'DD/MM/YYYY'));
-      say('done', `${orders} open order${orders === 1 ? '' : 's'} saved.` +
+      await saveFile(buildCsv(rows, defaults.columns, ',', true, 'DD/MM/YYYY'), shipped ? 'etsy-shipped-orders' : 'etsy-orders');
+      say('done', `${orders} ${kind} order${orders === 1 ? '' : 's'} saved.` +
         (leftOut.length ? ` Left out ${leftOut.length}: ${leftOut.join(', ')}.` : ''));
     } catch (err) {
       say('problem', err?.message || String(err));
@@ -82,9 +99,16 @@
   }
 
   button.addEventListener('click', run);
-  say('ready', 'open orders only');
-  // Etsy rebuilds its page while you use it: put the button back when it is gone.
-  const show = () => { if (!box.isConnected && document.body) document.body.append(box); };
+  // Etsy rebuilds its page while you use it: put the button back when it is gone, and name it after the tab.
+  let named = null;
+  const show = () => {
+    if (!busy && named !== tab()) {
+      named = tab();
+      button.textContent = named === 'shipped' ? SHIPPED_BUTTON : BUTTON;
+      say('ready', named === 'shipped' ? `shipped orders of the last ${SHIPPED_DAYS} days` : 'open orders only');
+    }
+    if (!box.isConnected && document.body) document.body.append(box);
+  };
   show();
   setInterval(show, 2000);
 })();

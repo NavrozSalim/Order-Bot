@@ -7,9 +7,15 @@ and takes the file.
 
 The extension is loaded once by hand in the Chrome profile that is signed in to Etsy; Chrome does not let a program do
 that. The bot never types a password and never solves a captcha: it beeps, tells the web app and waits for the person.
+
+After the open orders the bot opens the Completed tab, where the same button saves the orders of the last 2 days that are
+already shipped. The web app adds those it does not have yet and never buys them by itself. This second step is extra:
+whatever goes wrong there, the open orders are still sent.
 """
+import csv
 import functools
 import re
+import shutil
 import time
 from pathlib import Path
 
@@ -20,7 +26,9 @@ from .portal import PortalError
 from .reverb_portal import _address, _wait_for, is_orders_file, laptop_config
 
 ORDERS_URL = "https://www.etsy.com/your/orders/sold"
+SHIPPED_URL = "https://www.etsy.com/your/orders/sold/completed"
 BUTTON = re.compile(r"^\s*SellerPilot: download open orders\s*$", re.I)       # etsy-extension/page-button.js
+SHIPPED_BUTTON = re.compile(r"^\s*SellerPilot: download shipped orders\s*$", re.I)
 LINE = re.compile(r"^\s*SellerPilot (ready|working|done|problem): (.*)$", re.I | re.S)
 READY_SECONDS = 45
 START_SECONDS = 20          # the button answers at once; an older page may need a second press
@@ -161,8 +169,59 @@ def save_orders(page, button, dest_dir):
     raise PortalError(f"The Etsy orders were not read within {READ_MINUTES} minutes. Click Fetch again.")
 
 
+def left_out(note):
+    found = re.search(r"Left out .*", note)
+    return found[0] if found else ""
+
+
+def add_rows(path, more):
+    """Put the orders of ``more`` that are not in ``path`` yet at the end of ``path``. Returns how many orders."""
+    with open(path, encoding="utf-8-sig", newline="") as fh:
+        reader = csv.DictReader(fh)
+        columns, rows = reader.fieldnames, list(reader)
+    with open(more, encoding="utf-8-sig", newline="") as fh:
+        known = {row["Order ID"] for row in rows}
+        new = [row for row in csv.DictReader(fh) if row["Order ID"] not in known]
+    if new:
+        both = Path(more).with_name("both.csv")
+        with open(both, "w", encoding="utf-8-sig", newline="") as fh:
+            writer = csv.DictWriter(fh, columns, restval="", extrasaction="ignore")
+            writer.writeheader()
+            writer.writerows(rows + new)
+        both.replace(path)  # only a complete file takes the place of the open orders
+    return len({row["Order ID"] for row in new})
+
+
+def add_shipped_orders(page, path, dest_dir):
+    """Add the orders of the last days that are already shipped to the file. Returns a note for the web app. Never
+    raises and never waits for a person: the open orders are in the file already."""
+    not_read = "Etsy orders of the last 2 days that are already shipped were not read this time"
+    shipped_dir = Path(dest_dir) / "shipped"
+    try:
+        page.open(SHIPPED_URL)
+        button, view = _wait_for(page, lambda v: v.find(SHIPPED_BUTTON, "button"), READY_SECONDS, page_state)
+        state = page_state(view)
+        if state in PROBLEMS:
+            return f"{not_read}: {PROBLEMS[state]}."
+        if button is None:
+            if button_in(view) is not None:  # Chrome loads the extension's new version when it starts
+                return (f"{not_read}: Chrome still has the older orders extension. Close all Chrome windows on the laptop "
+                        "once.")
+            return f"{not_read}: the Completed tab did not open."
+        shipped_dir.mkdir(exist_ok=True)
+        more, note = save_orders(page, button, shipped_dir)
+        print(f"[etsy] {add_rows(path, more)} shipped orders of the last days added to the file", flush=True)
+        return f"Shipped orders: {left_out(note)}" if left_out(note) else ""
+    except Exception as e:
+        print(f"[etsy] shipped orders not read: {type(e).__name__}: {e}", flush=True)
+        return f"{not_read}."
+    finally:
+        shutil.rmtree(shipped_dir, ignore_errors=True)  # customer addresses never stay
+
+
 def fetch_etsy_file(dest_dir, root=ROOT, chrome=etsy_chrome):
-    """Open Etsy in the laptop's normal Chrome and take the open orders. Returns (the file's path, a note)."""
+    """Open Etsy in the laptop's normal Chrome and take the open orders, and the shipped ones of the last days. Returns
+    (the file's path, a note)."""
     dest_dir = Path(dest_dir)
     dest_dir.mkdir(parents=True, exist_ok=True)
     started = time.monotonic()
@@ -170,6 +229,7 @@ def fetch_etsy_file(dest_dir, root=ROOT, chrome=etsy_chrome):
     try:
         button, _ = open_orders_page(page, root)
         path, note = save_orders(page, button, dest_dir)
+        shipped_note = add_shipped_orders(page, path, dest_dir)
     except PortalError:
         raise
     except Exception as e:
@@ -180,5 +240,4 @@ def fetch_etsy_file(dest_dir, root=ROOT, chrome=etsy_chrome):
         except Exception:
             pass
     print(f"[etsy] orders file saved in {int(time.monotonic() - started)} s", flush=True)
-    left_out = re.search(r"Left out .*", note)
-    return path, left_out[0] if left_out else ""
+    return path, " ".join(filter(None, [left_out(note), shipped_note]))
