@@ -172,7 +172,8 @@ def save_orders(page, button, dest_dir):
 
 
 def left_out(note):
-    found = re.search(r"Left out .*", note)
+    """The part of the extension's last line that names orders which are not in the file."""
+    found = re.search(r"(?:Left out|Etsy shows) \d.*", note)
     return found[0] if found else ""
 
 

@@ -18,6 +18,12 @@ ROMAN URDU INSTALLATION GUIDE (Urdu)
 6. Chrome toolbar mein OrderHarvest extension par click karein aur "Extract Orders & Download CSV" dabayein — aapki CSV file download ho jayegi!
 
 
+VERSION 1.4.0 (SellerPilot)
+- With only one order on the page the whole page was taken for that order: Etsy's search panel opened and the order was
+  not saved. The order's box now ends where the page's menu, tabs and search box begin, and only a link or button of the
+  order itself is pressed to open it.
+- The number on Etsy's "New" tab is compared with the orders that were read. The button says so when one is missing.
+
 VERSION 1.3.0 (SellerPilot)
 - On the Completed tab the button also saves the canceled orders of the last 2 days. No order from that tab is ever
   called "Open", so the web app never buys one by itself.

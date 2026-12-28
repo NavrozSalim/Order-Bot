@@ -542,6 +542,12 @@
       }
     }
 
+    for (const line of lines) {  // "Ship by Dec 30, 2026 Ordered Dec 27, 2026" on one line
+      const after = line.split(/\bOrdered\s+(?:on\s+)?(?=[A-Z\d])/i)[1];
+      const m = after && after.match(datePattern);
+      if (m && m.index === 0) return m[0];
+    }
+
     for (const line of lines) {
       if (/(?:Ship\s*by|Dispatch\s*by|Deliver\s*by|Scheduled)/i.test(line)) continue;
       const m = line.match(datePattern);
@@ -934,13 +940,10 @@
     }
 
     for (let i = 1; i < itemLines.length; i++) {
-      if (
-        /^SKU\b/i.test(itemLines[i]) &&
-        !nonItemLines.has(itemLines[i - 1]) &&
-        isValidTitleCandidate(itemLines[i - 1], orderId)
-      ) {
-        return itemLines[i - 1];
-      }
+      if (!/^SKU\b/i.test(itemLines[i])) continue;
+      let above = i - 1;
+      while (above > 0 && /^(?:Qty|Quantity)\s*[:#]?\s*\d+$/i.test(itemLines[above])) above--;  // name, quantity, SKU
+      if (!nonItemLines.has(itemLines[above]) && isValidTitleCandidate(itemLines[above], orderId)) return itemLines[above];
     }
 
     for (const line of itemLines) {
@@ -1149,6 +1152,23 @@
     return receiptMap;
   }
 
+  // What Etsy puts around the list of orders: the menu, the tabs, the search box, the buttons for selected orders.
+  const AROUND_ORDERS =
+    'nav, main, h1, [role="navigation"], [role="main"], [role="tablist"], [role="search"], input[type="search"], ' +
+    'input[placeholder*="search" i], input[aria-label*="search" i]';
+
+  function hasPageAroundOrders(el) {
+    if (el.matches(AROUND_ORDERS) || el.querySelector(AROUND_ORDERS)) return true;
+    const names = [];
+    for (const c of Array.from(el.querySelectorAll('a, button, [role="tab"], [role="button"]'))) {
+      const href = c.getAttribute('href') || '';
+      if (/\/your\/(?:orders\/sold|account|shops|listings)/.test(href) && !/\d{8,12}/.test(href)) return true;
+      names.push(cleanText(c) || c.getAttribute('aria-label') || '');
+    }
+    return names.some((n) => /^(?:search|get shipping labels)$/i.test(n)) ||
+      (names.some((n) => /^all$/i.test(n)) && names.some((n) => /^completed\b/i.test(n)));
+  }
+
   function findAllOrderCards(doc) {
     const explicitCards = Array.from(
       doc.querySelectorAll('article[data-order-id], [data-test-id="order-card"], .order-group')
@@ -1222,6 +1242,7 @@
       for (const anchor of anchors) {
         let el = anchor;
         let candidate = anchor;
+        let nextToOther = false;
         while (el && el.tagName !== 'BODY' && el.tagName !== 'HTML') {
           const text = el.textContent || '';
           let otherCount = 0;
@@ -1231,9 +1252,19 @@
               break;
             }
           }
-          if (otherCount > 0) break;
+          if (otherCount > 0) {
+            nextToOther = true;
+            break;
+          }
           candidate = el;
           el = el.parentElement;
+        }
+        if (!nextToOther) {
+          // The only order on the page: no other order ends its box, which is now the whole page with its menu.
+          candidate = anchor;
+          for (el = anchor; el && el.tagName !== 'BODY' && el.tagName !== 'HTML' && !hasPageAroundOrders(el); el = el.parentElement) {
+            candidate = el;
+          }
         }
         if (!bestCard || (candidate.textContent || '').length > (bestCard.textContent || '').length) {
           bestCard = candidate;
@@ -1869,6 +1900,7 @@
       if (href.includes('/listing/') || href.includes('/tools/listings/')) continue;
       const txt = cleanText(link).toLowerCase();
       if (/order\s*history|cancel|message|print|track/.test(txt)) continue;
+      if (!href.includes(orderId) && !txt.includes(orderId)) continue;  // the menu's and the tabs' links look the same
       return link;
     }
 
@@ -2326,7 +2358,9 @@
             if (el === trigger) return false;
             const href = (el.getAttribute('href') || '').toLowerCase();
             if (href.includes('/listing/') || href.includes('/tools/listings/') || el.getAttribute('target') === '_blank') return false;
-            return !NEVER_PRESS.test(`${cleanText(el)} ${el.getAttribute('aria-label') || ''} ${el.getAttribute('title') || ''}`);
+            const name = `${cleanText(el)} ${el.getAttribute('aria-label') || ''} ${el.getAttribute('title') || ''}`;
+            if (!href.includes(orderId) && !name.includes(orderId) && !/order\s*details|view\s*order/i.test(name)) return false;
+            return !NEVER_PRESS.test(name);
           });
           if (anyRowBtn) anyRowBtn.click();
         }

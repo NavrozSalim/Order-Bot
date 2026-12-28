@@ -380,3 +380,84 @@ def test_addresses_and_incomplete_orders():
     assert [r["orderId"] for r in got["orders"]["rows"]] == ["1", "5"] and got["orders"]["orders"] == 2
     assert got["orders"]["leftOut"] == ["2 (no SKU)", "3 (no ZIP code)", "4 (no state)", "6 (no price)", "7 (no city)",
                                         "8 (no name)"]
+
+
+# A page as Etsy lays it out: menu, tabs, search box and the list are in one box, with ``orders`` in the list.
+ONE_ORDER = r"""
+const fs = require('fs');
+const content = fs.readFileSync(process.argv[1] + '/content.js', 'utf8');
+const part = (n) => { const a = content.indexOf('  function ' + n + '('); return content.slice(a, content.indexOf('\n  }\n', a) + 4); };
+const one = (el, sel) => {
+  const m = /^([a-z][a-z0-9]*)?((?:\.[\w-]+)?)((?:\[[^\]]+\])*)$/i.exec(sel.trim());
+  if (!m) throw new Error('selector ' + sel);
+  if (m[1] && el.tagName !== m[1].toUpperCase()) return false;
+  if (m[2] && !(el.at.class || '').split(' ').includes(m[2].slice(1))) return false;
+  return (m[3].match(/\[[^\]]+\]/g) || []).every((a) => {
+    const [, name, op, value, i] = /^\[([\w-]+)(?:(\*?=)"([^"]*)"( i)?)?\]$/.exec(a);
+    let has = el.at[name];
+    if (has === undefined) return false;
+    if (i) has = has.toLowerCase();
+    return !op || (op === '=' ? has === value : has.includes(value));
+  });
+};
+class El {
+  constructor(tag, at, kids) {
+    Object.assign(this, { tagName: tag.toUpperCase(), at, kids, parentElement: null });
+    for (const k of kids) if (k instanceof El) k.parentElement = this;
+  }
+  get textContent() { return this.kids.map((k) => (k instanceof El ? k.textContent : k)).join(' '); }
+  get value() { return this.at.value; }
+  getAttribute(n) { return this.at[n] ?? null; }
+  matches(s) { return s.split(',').some((x) => one(this, x)); }
+  closest(s) { for (let e = this; e; e = e.parentElement) if (e.matches(s)) return e; return null; }
+  all() { return this.kids.flatMap((k) => (k instanceof El ? [k, ...k.all()] : [])); }
+  querySelectorAll(s) { return this.all().filter((e) => e.matches(s)); }
+  querySelector(s) { return this.querySelectorAll(s)[0] || null; }
+}
+const h = (tag, at, ...kids) => new El(tag, at, kids);
+global.NodeFilter = { SHOW_TEXT: 4 };
+const page = (ids, tabs) => {
+  const row = (id) => h('div', { class: 'row' }, h('button', {}, 'Kay'), h('a', { href: '/your/orders/sold?ref=x&order_id=' + id }, '#' + id),
+    h('div', {}, 'Silver Balloons'), h('div', {}, 'SKU A1'), h('div', {}, 'Ordered Dec 27, 2026'));
+  const body = h('body', {}, h('div', { class: 'app' },
+    h('div', {}, h('button', {}, 'Search'), h('a', { href: '/your/orders/sold?ref=menu' }, 'Orders 1')),
+    h('div', {}, tabs, h('div', {}, h('div', { class: 'group' }, h('div', {}, 'Ordered Dec 27, 2026 1', h('button', {}, 'Select all')), ...ids.map(row))))));
+  const texts = (e) => e.kids.flatMap((k) => (k instanceof El ? texts(k) : [{ nodeValue: k, parentElement: e }]));
+  return { body, querySelectorAll: (s) => body.querySelectorAll(s),
+    createTreeWalker: () => { const list = texts(body); return { nextNode: () => list.shift() || null }; } };
+};
+const { cards, trigger } = new Function('const decodeEntities = (s) => s;' + ['cleanText', 'isUiActionText'].map(part).join('\n') +
+  content.slice(content.indexOf('  const AROUND_ORDERS'), content.indexOf('  function hasPageAroundOrders(')) +
+  ['hasPageAroundOrders', 'findAllOrderCards', 'findClickableTriggerForCard'].map(part).join('\n') +
+  ';return { cards: findAllOrderCards, trigger: findClickableTriggerForCard }')();
+const links = h('ul', {}, h('a', { href: '/your/orders/sold/all' }, 'All'), h('a', { href: '/your/orders/sold/new' }, 'New 1'),
+  h('a', { href: '/your/orders/sold/completed' }, 'Completed'));
+const buttons = h('ul', {}, h('button', {}, 'All'), h('button', {}, 'New 1'), h('button', {}, 'Completed'));
+const search = h('div', {}, h('input', { type: 'text', placeholder: 'Search' }));
+const see = (ids, tabs) => cards(page(ids, tabs)).map(({ orderId, card }) => {
+  const press = trigger(card, orderId);
+  return [orderId, /Silver Balloons/.test(card.textContent), /Completed|Search|Orders 1/.test(card.textContent), press.textContent];
+});
+console.log(JSON.stringify({ links: see(['4200000001'], links), buttons: see(['4200000001'], buttons), search: see(['4200000001'], search),
+  two: see(['4200000001', '4200000002'], links), none: see([], links) }));
+"""
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="needs Node to run the extension's own code")
+def test_the_only_order_on_the_page_is_not_the_whole_page():
+    """2026-12-28: with one order Etsy's menu counted as part of it. "Search" was pressed and the order was not saved."""
+    out = json.loads(subprocess.run(["node", "-e", ONE_ORDER, str(EXTENSION)], capture_output=True, text=True, check=True).stdout)
+    one = [["4200000001", True, False, "#4200000001"]]  # has its product, nothing of the menu; its own link is pressed
+    assert out == {"links": one, "buttons": one, "search": one, "none": [],
+                   "two": one + [["4200000002", True, False, "#4200000002"]]}
+    js = (EXTENSION / "page-button.js").read_text(encoding="utf-8")
+    assert "Etsy shows ${shown} new order" in js
+
+
+@pytest.mark.parametrize("line, note", [
+    (" Etsy shows 3 new orders, but only 2 could be read.", "Etsy shows 3 new orders, but only 2 could be read."),
+    (" Left out 1: 42 (no SKU). Etsy shows 3 new orders, but only 2 could be read.",
+     "Left out 1: 42 (no SKU). Etsy shows 3 new orders, but only 2 could be read."),
+])
+def test_a_new_order_that_was_not_read_is_told(laptop, line, note):
+    assert fetch(laptop, Page(lines=[DONE + line]))[1] == note

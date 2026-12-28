@@ -44,6 +44,15 @@
     return [d.getFullYear(), d.getMonth() + 1, d.getDate()].map((n) => String(n).padStart(2, '0')).join('-');
   }
 
+  // The number on Etsy's "New" tab, so that an order that could not be read is never missed without a word.
+  function newOrders() {
+    for (const el of document.querySelectorAll('a, button, [role="tab"]')) {
+      const found = /^New\s*\(?(\d{1,4})\)?$/i.exec(el.textContent.replace(/\s+/g, ' ').trim());
+      if (found) return Number(found[1]);
+    }
+    return 0;
+  }
+
   window.addEventListener('orderharvest-progress', (e) => {
     const p = e.detail || {};
     if (!busy) return;
@@ -78,6 +87,7 @@
       const harvest = window.__ORDER_HARVEST__;
       const defaults = window.ORDER_HARVEST_DEFAULTS;
       for (let i = 0; i < 40 && !harvest.countOrders(); i++) await wait(500);  // the list builds itself after loading
+      const shown = shipped ? 0 : newOrders();
       const found = await harvest.scrapeOrders(shipped ? {
         autoPaginate: true, autoClickOrders: true, maxPages: SHIPPED_PAGES, statusFilter: 'all',
         dateFrom: dayFromNow(-SHIPPED_DAYS), dateTo: dayFromNow(1), onlyRecent: true,
@@ -91,9 +101,14 @@
       if (!found.rows.length && !found.rawRowsCount && /#\s?\d{9,12}\b/.test(document.body.innerText)) {
         throw new Error('there are orders on the page, but they could not be read. Etsy may have changed its page.');
       }
+      const read = orders + leftOut.length;
+      if (shown && !read) {
+        throw new Error(`Etsy shows ${shown} new order${shown === 1 ? '' : 's'}, but none could be read. Etsy may have changed its page.`);
+      }
       await saveFile(buildCsv(rows, defaults.columns, ',', true, 'DD/MM/YYYY'), shipped ? 'etsy-shipped-orders' : 'etsy-orders');
       say('done', `${orders} ${shipped ? 'recent' : 'open'} order${orders === 1 ? '' : 's'} saved.` +
-        (leftOut.length ? ` Left out ${leftOut.length}: ${leftOut.join(', ')}.` : ''));
+        (leftOut.length ? ` Left out ${leftOut.length}: ${leftOut.join(', ')}.` : '') +
+        (shown > read ? ` Etsy shows ${shown} new orders, but only ${read} could be read.` : ''));
     } catch (err) {
       say('problem', err?.message || String(err));
     }
