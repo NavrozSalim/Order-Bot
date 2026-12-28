@@ -240,12 +240,13 @@ laptop awake and unlocked) and **<account> Reverb sign-in** (opens Reverb in tha
 - **Etsy:** Etsy gives no orders file, so the extension in `etsy-extension` reads `etsy.com/your/orders/sold`, opens the
   orders that lack details one after the other, and saves the open ones as a CSV. The bot presses its button and reads
   the line next to it (`core/etsy_portal.py`). An order without a full address, SKU or price is left out, and the
-  Orders page names it. After a change to the extension's files, Chrome uses them from its next start, or after the
-  reload arrow on chrome://extensions.
-- **Orders already shipped:** the bot then opens Etsy's Completed tab and presses the same button there: it saves the
-  orders placed in the last 2 days, in the same file. Reverb's file has every order already. The app adds the shipped
-  orders of the last 2 days that it does not have, as Shipping complete, and never buys them by itself. When the
-  Completed tab cannot be read, the open orders are sent anyway and the Orders page says so.
+  Orders page names it. After a change to the extension's files, click its reload arrow on chrome://extensions once:
+  Chrome keeps the version it has loaded, also when its windows are closed and it runs on in the background.
+- **Orders that are not open:** the bot then opens Etsy's Completed tab and presses the same button there: it saves the
+  shipped and canceled orders placed in the last 2 days, in the same file. Reverb's file has every order already. The app
+  adds the ones it does not have: shipped orders of the last 2 days, and of today and yesterday every order whatever its
+  status. It never buys them by itself. When the Completed tab cannot be read, the open orders are sent anyway and the
+  Orders page says so.
 - **Which Chrome:** the laptop's normal Chrome, in a new window that the bot closes again (`core/own_chrome.py`). It
   presses the page's buttons by name through Windows UI Automation. A copy of the profile does not work: since Chrome
   136 a separate Chrome folder cannot read the normal one's sign-ins. Chrome's setting "Ask where to save each file"

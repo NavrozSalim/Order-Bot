@@ -17,7 +17,8 @@ from core.portal import PortalError
 HEADER = "Order ID,Order Date,Ship By Date,Status,Buyer Name,Street Address,City,State,ZIP Code,Country,SKU\n"
 EXTENSION = Path(ep.__file__).parents[1] / "etsy-extension"
 DONE = "SellerPilot done: 3 open orders saved."
-SHIPPED_DONE = "SellerPilot done: 2 shipped orders saved."
+SHIPPED_DONE = "SellerPilot done: 2 recent orders saved."
+SHIPPED_READY = "SellerPilot ready: orders of the last 2 days in any status"
 ROW = "{},27/12/2026,,{},Test Buyer,12 Main St,Springfield,IL,62704,United States,A1\n"
 
 
@@ -33,7 +34,7 @@ class Page:
         self.running, self.presses, self.closed, self.waited, self.front = False, [], False, 0, 0
         self.button, self.completed = "SellerPilot: download open orders", False
         self.shipped = {"state": "open", "button": "SellerPilot: download shipped orders", "lines": [SHIPPED_DONE],
-                        "rows": "", **(shipped or {})}
+                        "rows": "", "ready": SHIPPED_READY, **(shipped or {})}
 
     state = property(lambda self: self.shipped["state"] if self.completed else
                      self.states[min(max(self.loads, 1), len(self.states)) - 1])
@@ -59,7 +60,7 @@ class Page:
             return View(ep.ORDERS_URL, "etsy.com", (Node("text", "Verification Required"),))
         nodes = [Node("document", "Orders", ep.ORDERS_URL)] + [Node("text", "Ship to"), Node("button", "More")] * 6
         if self.extension:
-            line = "SellerPilot ready: open orders only"
+            line = self.shipped["ready"] if self.completed else "SellerPilot ready: open orders only"
             if self.running:
                 line = self.lines[0]
                 if len(self.lines) > 1:
@@ -123,24 +124,32 @@ def test_left_out_orders_are_told(laptop):
     assert note == "Left out 1: 3456789012 (no ZIP code)."
 
 
-def test_shipped_orders_of_the_last_days_go_in_the_same_file(laptop):
+def test_shipped_and_canceled_orders_of_the_last_days_go_in_the_same_file(laptop):
     page = Page(rows=ROW.format("1001", "Open") + ROW.format("1002", "Open"), shipped={
-        "rows": ROW.format("1002", "Completed") + ROW.format("1003", "Shipped") + ROW.format("1003", "Shipped"),
+        "rows": ROW.format("1002", "Completed") + ROW.format("1003", "Shipped") + ROW.format("1003", "Shipped")
+        + ROW.format("1004", "Canceled") + ROW.format("1005", "Open") + ROW.format("1006", ""),
         "lines": [SHIPPED_DONE + " Left out 1: 3456789016 (no name)."]})
     path, note = fetch(laptop, page)
     lines = path.read_text(encoding="utf-8-sig").splitlines()
     assert lines[0] == HEADER.strip()
     # 1002 was shipped while the open orders were read: it is in the file once.
     assert [(row.split(",")[0], row.split(",")[3]) for row in lines[1:]] == [
-        ("1001", "Open"), ("1002", "Open"), ("1003", "Shipped"), ("1003", "Shipped")]
-    assert note == "Shipped orders: Left out 1: 3456789016 (no name)."
+        ("1001", "Open"), ("1002", "Open"), ("1003", "Shipped"), ("1003", "Shipped"), ("1004", "Canceled")]
+    assert note == "Completed tab: Left out 1: 3456789016 (no name)."
     assert [p.name for p in path.parent.iterdir()] == [path.name]  # the second file does not stay behind
+
+
+def test_the_extension_before_1_3_0_is_told(laptop):
+    path, note = fetch(laptop, Page(shipped={"ready": "SellerPilot ready: shipped orders of the last 2 days",
+                                             "rows": ROW.format("1003", "Shipped")}))
+    assert "1003," in path.read_text(encoding="utf-8-sig")
+    assert note.startswith("Canceled Etsy orders were not read") and "reload arrow of OrderHarvest" in note
 
 
 @pytest.mark.parametrize("shipped, says", [
     ({"state": "signed out"}, "Etsy is signed out"),
     ({"state": "human check"}, "check that you are human"),
-    ({"button": "SellerPilot: download open orders"}, "Close all Chrome windows"),  # the extension before 1.2.0
+    ({"button": "SellerPilot: download open orders"}, "reload arrow of OrderHarvest"),  # the extension before 1.2.0
     ({"button": "Something else"}, "the Completed tab did not open"),
     ({"lines": ["SellerPilot problem: Chrome did not save the file."]}, "were not read this time."),
     ({"lines": ["SellerPilot working: reading order 2 of 9 on page 1"]}, "were not read this time."),
@@ -153,7 +162,8 @@ def test_open_orders_are_sent_when_the_shipped_ones_cannot_be_read(laptop, shipp
     finally:
         attention.set_notifier(None)
     assert "1001,27/12/2026" in path.read_text(encoding="utf-8-sig")
-    assert note.startswith("Etsy orders of the last 2 days that are already shipped were not read this time") and says in note
+    assert note.startswith("Etsy orders of the last 2 days that are shipped or canceled were not read this time")
+    assert says in note
     assert not any(told) and [p.name for p in path.parent.iterdir()] == [path.name]  # nobody is called to the laptop
 
 
@@ -290,6 +300,10 @@ def test_extension_and_bot_use_the_same_words():
     assert ep.BUTTON.match(re.search(r"const BUTTON = '(.+)';", js)[1])
     assert ep.SHIPPED_BUTTON.match(re.search(r"const SHIPPED_BUTTON = '(.+)';", js)[1])
     assert "const SHIPPED_DAYS = 2;" in js  # the web app takes the same days (FETCH_SHIPPED_DAYS)
+    assert f"days {ep.ANY_STATUS}`" in js
+    assert "if (row.status === 'Open') row.status = 'Completed'" in js  # nothing from the Completed tab can be bought
+    name = json.loads((EXTENSION / "manifest.json").read_text(encoding="utf-8"))["name"]
+    assert name.startswith("OrderHarvest") and "OrderHarvest" in ep.RELOAD
     states = set(re.findall(r"say\('(\w+)'", js))
     assert states == {"ready", "working", "done", "problem"}
     assert all(ep.LINE.match(f"SellerPilot {s}: x") for s in states)

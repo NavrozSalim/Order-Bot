@@ -1,5 +1,5 @@
 // The button on Etsy's orders page: one press saves the open orders as a CSV in Downloads. On the Completed tab it saves
-// the orders of the last days that are already shipped, for the ones the web app does not have yet.
+// the shipped and canceled orders of the last days, for the ones the web app does not have yet.
 // The SellerPilot fetch bot presses it by its name and reads the line next to it, so keep both texts as they are
 // (core/etsy_portal.py in the Order bot).
 (() => {
@@ -31,7 +31,7 @@
     line.textContent = `SellerPilot ${state}: ${text}`;
   }
 
-  // Which orders this tab lists: 'open', 'shipped' (Completed) or '' (Canceled: never saved).
+  // Which orders this tab lists: 'open', 'shipped' (Completed, where Etsy also keeps the canceled ones) or ''.
   function tab() {
     const at = location.pathname + location.search;
     if (/cancel/i.test(at)) return '';
@@ -79,17 +79,20 @@
       const defaults = window.ORDER_HARVEST_DEFAULTS;
       for (let i = 0; i < 40 && !harvest.countOrders(); i++) await wait(500);  // the list builds itself after loading
       const found = await harvest.scrapeOrders(shipped ? {
-        autoPaginate: true, autoClickOrders: true, maxPages: SHIPPED_PAGES, statusFilter: 'completed',
+        autoPaginate: true, autoClickOrders: true, maxPages: SHIPPED_PAGES, statusFilter: 'all',
         dateFrom: dayFromNow(-SHIPPED_DAYS), dateTo: dayFromNow(1), onlyRecent: true,
       } : {
         autoPaginate: true, autoClickOrders: true, maxPages: defaults.maxPages || 10, statusFilter: 'open',
       });
+      // "Open" is also what an order is called whose status could not be read. On this tab no order is open, and an open
+      // order is one the web app may buy.
+      if (shipped) for (const row of found.rows) if (row.status === 'Open') row.status = 'Completed';
       const { rows, orders, leftOut } = completeOrders(found.rows);
       if (!found.rows.length && !found.rawRowsCount && /#\s?\d{9,12}\b/.test(document.body.innerText)) {
         throw new Error('there are orders on the page, but they could not be read. Etsy may have changed its page.');
       }
       await saveFile(buildCsv(rows, defaults.columns, ',', true, 'DD/MM/YYYY'), shipped ? 'etsy-shipped-orders' : 'etsy-orders');
-      say('done', `${orders} ${kind} order${orders === 1 ? '' : 's'} saved.` +
+      say('done', `${orders} ${shipped ? 'recent' : 'open'} order${orders === 1 ? '' : 's'} saved.` +
         (leftOut.length ? ` Left out ${leftOut.length}: ${leftOut.join(', ')}.` : ''));
     } catch (err) {
       say('problem', err?.message || String(err));
@@ -105,7 +108,7 @@
     if (!busy && named !== tab()) {
       named = tab();
       button.textContent = named === 'shipped' ? SHIPPED_BUTTON : BUTTON;
-      say('ready', named === 'shipped' ? `shipped orders of the last ${SHIPPED_DAYS} days` : 'open orders only');
+      say('ready', named === 'shipped' ? `orders of the last ${SHIPPED_DAYS} days in any status` : 'open orders only');
     }
     if (!box.isConnected && document.body) document.body.append(box);
   };

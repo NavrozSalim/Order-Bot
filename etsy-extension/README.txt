@@ -18,13 +18,17 @@ ROMAN URDU INSTALLATION GUIDE (Urdu)
 6. Chrome toolbar mein OrderHarvest extension par click karein aur "Extract Orders & Download CSV" dabayein — aapki CSV file download ho jayegi!
 
 
+VERSION 1.3.0 (SellerPilot)
+- On the Completed tab the button also saves the canceled orders of the last 2 days. No order from that tab is ever
+  called "Open", so the web app never buys one by itself.
+
 VERSION 1.2.0 (SellerPilot)
 - On the Completed tab the button is "SellerPilot: download shipped orders": the orders placed in the last 2 days that
   are already shipped. The fetch bot presses it after the open orders. The web app adds the ones it does not have and
   never buys them by itself.
 - An order is only opened with its own "order details" link: buttons such as Refund, Mark as complete or Buy shipping
   label are never pressed.
-- Chrome takes a new version when it starts: close all Chrome windows once.
+- Chrome keeps the old version until you open chrome://extensions and click the round reload arrow of this extension.
 
 VERSION 1.1.0 (SellerPilot)
 - A button on the Etsy orders page: "SellerPilot: download open orders". The fetch bot presses it; you can too.

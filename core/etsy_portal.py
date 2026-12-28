@@ -8,9 +8,9 @@ and takes the file.
 The extension is loaded once by hand in the Chrome profile that is signed in to Etsy; Chrome does not let a program do
 that. The bot never types a password and never solves a captcha: it beeps, tells the web app and waits for the person.
 
-After the open orders the bot opens the Completed tab, where the same button saves the orders of the last 2 days that are
-already shipped. The web app adds those it does not have yet and never buys them by itself. This second step is extra:
-whatever goes wrong there, the open orders are still sent.
+After the open orders the bot opens the Completed tab, where the same button saves the shipped and canceled orders of the
+last 2 days. The web app adds those it does not have yet and never buys them by itself. This second step is extra: whatever
+goes wrong there, the open orders are still sent.
 """
 import csv
 import functools
@@ -29,6 +29,8 @@ ORDERS_URL = "https://www.etsy.com/your/orders/sold"
 SHIPPED_URL = "https://www.etsy.com/your/orders/sold/completed"
 BUTTON = re.compile(r"^\s*SellerPilot: download open orders\s*$", re.I)       # etsy-extension/page-button.js
 SHIPPED_BUTTON = re.compile(r"^\s*SellerPilot: download shipped orders\s*$", re.I)
+ANY_STATUS = "in any status"  # what the extension says there since 1.3.0; before, it left the canceled orders out
+RELOAD = "On the laptop open chrome://extensions and click the reload arrow of OrderHarvest once"
 LINE = re.compile(r"^\s*SellerPilot (ready|working|done|problem): (.*)$", re.I | re.S)
 READY_SECONDS = 45
 START_SECONDS = 20          # the button answers at once; an older page may need a second press
@@ -175,13 +177,15 @@ def left_out(note):
 
 
 def add_rows(path, more):
-    """Put the orders of ``more`` that are not in ``path`` yet at the end of ``path``. Returns how many orders."""
+    """Put the orders of ``more`` that are not in ``path`` yet at the end of ``path``. Returns how many orders. They come
+    from the Completed tab: one that is called open there was not read well and must not be bought, so it is left out."""
     with open(path, encoding="utf-8-sig", newline="") as fh:
         reader = csv.DictReader(fh)
         columns, rows = reader.fieldnames, list(reader)
     with open(more, encoding="utf-8-sig", newline="") as fh:
         known = {row["Order ID"] for row in rows}
-        new = [row for row in csv.DictReader(fh) if row["Order ID"] not in known]
+        new = [row for row in csv.DictReader(fh)
+               if row["Order ID"] not in known and (row.get("Status") or "").strip().lower() not in ("", "open")]
     if new:
         both = Path(more).with_name("both.csv")
         with open(both, "w", encoding="utf-8-sig", newline="") as fh:
@@ -193,9 +197,9 @@ def add_rows(path, more):
 
 
 def add_shipped_orders(page, path, dest_dir):
-    """Add the orders of the last days that are already shipped to the file. Returns a note for the web app. Never
-    raises and never waits for a person: the open orders are in the file already."""
-    not_read = "Etsy orders of the last 2 days that are already shipped were not read this time"
+    """Add the shipped and canceled orders of the last days to the file. Returns a note for the web app. Never raises
+    and never waits for a person: the open orders are in the file already."""
+    not_read = "Etsy orders of the last 2 days that are shipped or canceled were not read this time"
     shipped_dir = Path(dest_dir) / "shipped"
     try:
         page.open(SHIPPED_URL)
@@ -204,24 +208,26 @@ def add_shipped_orders(page, path, dest_dir):
         if state in PROBLEMS:
             return f"{not_read}: {PROBLEMS[state]}."
         if button is None:
-            if button_in(view) is not None:  # Chrome loads the extension's new version when it starts
-                return (f"{not_read}: Chrome still has the older orders extension. Close all Chrome windows on the laptop "
-                        "once.")
+            if button_in(view) is not None:  # Chrome keeps the extension it loaded until it is reloaded by hand
+                return f"{not_read}: Chrome still has the older orders extension. {RELOAD}."
             return f"{not_read}: the Completed tab did not open."
+        older = ANY_STATUS not in line_in(view)[1]
         shipped_dir.mkdir(exist_ok=True)
         more, note = save_orders(page, button, shipped_dir)
-        print(f"[etsy] {add_rows(path, more)} shipped orders of the last days added to the file", flush=True)
-        return f"Shipped orders: {left_out(note)}" if left_out(note) else ""
+        print(f"[etsy] {add_rows(path, more)} orders of the last days added from the Completed tab", flush=True)
+        return " ".join(filter(None, [
+            f"Completed tab: {left_out(note)}" if left_out(note) else "",
+            f"Canceled Etsy orders were not read: Chrome still has the older orders extension. {RELOAD}." if older else ""]))
     except Exception as e:
-        print(f"[etsy] shipped orders not read: {type(e).__name__}: {e}", flush=True)
+        print(f"[etsy] Completed tab not read: {type(e).__name__}: {e}", flush=True)
         return f"{not_read}."
     finally:
         shutil.rmtree(shipped_dir, ignore_errors=True)  # customer addresses never stay
 
 
 def fetch_etsy_file(dest_dir, root=ROOT, chrome=etsy_chrome):
-    """Open Etsy in the laptop's normal Chrome and take the open orders, and the shipped ones of the last days. Returns
-    (the file's path, a note)."""
+    """Open Etsy in the laptop's normal Chrome and take the open orders, and the shipped and canceled ones of the last
+    days. Returns (the file's path, a note)."""
     dest_dir = Path(dest_dir)
     dest_dir.mkdir(parents=True, exist_ok=True)
     started = time.monotonic()
