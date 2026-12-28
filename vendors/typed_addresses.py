@@ -1,9 +1,10 @@
 """US shops: the addresses the bot typed itself into a purchase account's address book, newest first.
 
 For the next order the bot types the new customer over one of these, so the account does not get a new address for every
-customer. Only an address in this list is typed over by itself: the account's own address, or the billing address of its
-card, is never in it. The list is on the laptop in work/bot-addresses.json (git-ignored, kept by updates). When it has
-nothing for an account, the bot adds one new address and uses that one from then on.
+customer. The account's own address, or the billing address of its card, is never in this list. The list is on the
+laptop in work/bot-addresses.json (git-ignored, kept by updates). When it has nothing for an account, the bot adds one
+new address and uses that one from then on. eBay US also knows the older ones: their phone is their ZIP code
+(ebay_us.py, edit_typed_address).
 """
 import json
 import logging

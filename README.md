@@ -278,11 +278,12 @@ The laptop that buys the US orders of all stores, set up with one file. The AU l
   such bot runs, and the bot updates itself from `main` when it has no order in work.
 - **Addresses (Amazon US and eBay US, every US laptop):** the bot types each customer over an address it saved for an
   earlier customer (Edit), so the purchase account does not get a new address for every order. It remembers the
-  addresses it typed in `work/bot-addresses.json`, the last 10 per purchase account, and never edits an address by
-  itself that is not in it. An account without one gets one new address, which is then used for the orders after it.
+  addresses it typed in `work/bot-addresses.json`, the last 10 per purchase account. On eBay it also takes an older
+  address whose phone is its own ZIP code, because only the bot saves that. An account without such an address gets one
+  new address, which is then used for the orders after it. eBay's primary address is never edited.
   Before saving, nothing of the earlier customer may be left in the form, and the order page must show the customer's
-  address. With names in `keep_addresses`, Amazon also takes the top address without such a name when none of the bot's
-  own is in the list, as on the AU laptop. Code: `vendors/typed_addresses.py`.
+  address. With names in `keep_addresses`, Amazon and eBay US also take the first address without such a name when none
+  of the bot's own is in the list. Code: `vendors/typed_addresses.py`, `edit_typed_address` in the two US shops.
 - Only one laptop may buy the US orders. Setup asks to close a `run_agent.bat` window, and never closes it itself.
 - Code: `setup/buyer.ps1` (windows), `setup/common.ps1` (shared with the fetch laptop's `setup.ps1`), `buyer_setup.py`.
 

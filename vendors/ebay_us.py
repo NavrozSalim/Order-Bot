@@ -3,8 +3,8 @@
 1. Product page: stock, price and quantity as for every vendor, then **Buy It Now** (eBay's postage calculator
    is AU-only here; eBay refuses an address it does not ship to at checkout). When eBay offers a protection plan
    ("Additional service"), **No, thanks** is chosen and then **Proceed**: a plan is never bought.
-2. Checkout, "Ship to": **Change** -> **Edit** of an address the bot typed for an earlier customer, so the account
-   does not get a new address for every order (``typed_addresses``; none there yet: **Add a new address**) -> the
+2. Checkout, "Ship to": **Change** -> **Edit** of an address the bot saved for an earlier customer, so the account
+   does not get a new address for every order (``edit_typed_address``; none there yet: **Add a new address**) -> the
    customer's name, street, city, state, ZIP code; the phone box gets the customer's ZIP code (never their phone
    number); "Save as primary address" unticked.
    When eBay then offers "We recommend" / "You provided", **You provided** (the address as typed) is kept.
@@ -27,11 +27,11 @@ from core.attention import wait_for_human
 from core.browser import ROOT
 
 from . import typed_addresses
-from .amazon import keep_addresses
+from .amazon import edit_addresses, keep_addresses
 from .base import (ChallengeError, VendorError, body_text, click_loc, click_optional, find_required, first_visible,
                    page_buttons, settle)
-from .ebay_au import (_MARK_IN_SEND_TO_JS, ADD_ADDRESS, FIRST_NAME, LAST_NAME, POSTCODE, STATE, STREET_1, STREET_2, SUBURB,
-                      EbayAU, _where)
+from .ebay_au import (_MARK_IN_SEND_TO_JS, ADD_ADDRESS, FIRST_NAME, LAST_NAME, PHONE, POSTCODE, STATE, STREET_1, STREET_2,
+                      SUBURB, EbayAU, _where)
 
 log = logging.getLogger("orderbot")
 
@@ -50,6 +50,8 @@ CHANGE_ANYWHERE_S = 5  # until then only the Change of Ship to counts, not anoth
 ADDRESS_LIST_S = 20    # after Change, how long "Add a new address" may take
 CHANGE_AGAIN_S = 8     # Change did nothing (the page was not ready for it): click it once more
 
+EDIT_LIST_S = 4        # the list is open: how long its addresses may take
+SAVE_BUTTON_S = 5
 EDIT_FORM_S = 10       # after Edit, how long the form with the earlier customer's address may take
 SAVE_EDITED = [f"button:text-is('{t}')" for t in (
     "Save", "Save changes", "Save address", "Update", "Update address", "Done")] + ADD_ADDRESS
@@ -70,30 +72,68 @@ _DEEP_JS = r"""
   const text = e => e instanceof ShadowRoot ? clean([...e.children].map(c => c.innerText || '').join(' ')) : clean(e.innerText || e.value);
   const buttons = 'button, a, [role=button], input[type=submit], input[type=button]';
 """
-# The list of addresses under Ship to: marks the Edit of the first of ``rows`` (each: words the address must all show) and
-# returns its number, or -1. Never the account's primary address.
-_MARK_EDIT_JS = r"""(rows) => {
+# The open list of addresses under Ship to: marks the Edit of an earlier customer's address and tells which one it is:
+# how = 'typed'  one of ``rows`` (each: words the address must all show), an address the bot remembers,
+#       'zip'    its phone is its own ZIP code: only the bot saves that (phone_for_form),
+#       'any'    the first address without a ``kept`` name, only when ``any`` is true,
+#       'look'   the list shows no phone for it: the edit form has to show that the bot typed it,
+#       ''       none; ``seen`` is the number of addresses with an Edit.
+# Never the primary address, and apart from 'typed' only in the box around "Add a new address" (not a billing address).
+_MARK_EDIT_JS = r"""([rows, kept, any]) => {
   const norm = t => ' ' + (t || '').toUpperCase().replace(/[^A-Z0-9]+/g, ' ').trim() + ' ';
   const vis = e => { const r = e.getBoundingClientRect(), s = getComputedStyle(e);
     return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none'; };
   const label = e => ((e.innerText || e.textContent || '') + ' ' + (e.getAttribute('aria-label') || '')).trim();
   document.querySelectorAll('[data-orderbot-click]').forEach(e => e.removeAttribute('data-orderbot-click'));
-  const edits = [...document.querySelectorAll('a, button, [role=button], [role=link]')]
-    .filter(e => vis(e) && label(e).length < 160 && /^edit\b/i.test(label(e)));
+  const buttons = [...document.querySelectorAll('a, button, [role=button], [role=link]')].filter(vis);
+  const edits = buttons.filter(e => label(e).length < 160 && /^edit\b/i.test(label(e)));
+  let box = null;   // the list: the widest box around "Add a new address" that has nothing of the payment in it
+  for (let e = (buttons.find(b => /^\W*add (a )?new address$/i.test((b.innerText || '').trim())) || {}).parentElement; e; e = e.parentElement) {
+    if (/pay with|billing|confirm and pay|review order/i.test(e.innerText || '')) break;
+    box = e;
+  }
   const list = edits.map(b => {   // the address's own row: up to where another address or section begins
     let row = null;
-    for (let box = b.parentElement, k = 0; k < 7 && box; k++, box = box.parentElement) {
-      if (edits.filter(o => box.contains(o)).length > 1 || box.querySelectorAll('h1, h2, h3').length > 1) break;
-      row = box;
+    for (let e = b.parentElement, k = 0; k < 7 && e; k++, e = e.parentElement) {
+      if (edits.filter(o => e.contains(o)).length > 1 || e.querySelectorAll('h1, h2, h3').length > 1) break;
+      row = e;
     }
-    return [row ? norm(row.innerText) : '', b];
-  });
+    const raw = row ? row.innerText.replace(/\s+/g, ' ') : '';
+    const at = raw.match(/.*\b[A-Z]{2},? (\d{5})(?:-\d{4})?\b(.*)$/);   // "Phoenix, AZ 85001-2233 United States (850) 01"
+    const phone = at ? ((at[2].match(/[\d(][\d() .+-]*/) || [''])[0]).replace(/\D/g, '') : '';
+    return {b, text: norm(raw), zip: at ? at[1] : '', phone, inList: !!box && box.contains(b)};
+  }).filter(a => !/ (PRIMARY|DEFAULT) /.test(a.text));
+  const seen = list.filter(a => a.inList && a.zip).length;
+  const pick = (a, how, row) => { a.b.setAttribute('data-orderbot-click', '1'); return {how, row, zip: a.zip, seen}; };
   for (let i = 0; i < rows.length; i++) {
-    const hit = list.find(([text]) => rows[i].length && rows[i].every(w => text.includes(' ' + w + ' '))
-      && !/ (PRIMARY|DEFAULT) /.test(text));
-    if (hit) { hit[1].setAttribute('data-orderbot-click', '1'); return i; }
+    const hit = list.find(a => rows[i].length && rows[i].every(w => a.text.includes(' ' + w + ' ')));
+    if (hit) return pick(hit, 'typed', i);
   }
-  return -1;
+  const names = kept.map(norm).filter(k => k.trim());
+  const free = list.filter(a => a.inList && a.zip && !names.some(k => a.text.includes(k)));
+  const mine = free.find(a => a.phone === a.zip);
+  if (mine) return pick(mine, 'zip', -1);
+  if (any && free.length) return pick(free[0], 'any', -1);
+  const unclear = free.find(a => !a.phone);
+  return unclear ? pick(unclear, 'look', -1) : {how: '', row: -1, zip: '', seen};
+}"""
+# The open edit form: marks its Save button, whatever eBay calls it, and returns the button's text. Looks in the smallest
+# box around the ZIP code that has such a button, and never in one with the payment in it. '' = none.
+_MARK_SAVE_JS = r"""() => {
+  const vis = e => { const r = e.getBoundingClientRect(), s = getComputedStyle(e);
+    return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none'; };
+  const text = e => (e.innerText || e.value || '').replace(/\s+/g, ' ').trim();
+  const save = /^(save|update|done|add|apply|submit|confirm|continue|use this|ship to this|deliver to this)\b/i;
+  const other = /pay|new address|gift|coupon|code|note|card|cart/i;
+  document.querySelectorAll('[data-orderbot-click]').forEach(e => e.removeAttribute('data-orderbot-click'));
+  const zip = [...document.querySelectorAll("input[name='postalCode'], input[id*='postalCode' i]")].find(vis);
+  for (let box = zip && zip.parentElement; box; box = box.parentElement) {
+    if (/pay with|confirm and pay|review order/i.test(box.innerText || '')) return '';
+    const b = [...box.querySelectorAll('button, [role=button], input[type=submit]')]
+      .find(b => vis(b) && !b.disabled && b.getAttribute('aria-disabled') !== 'true' && save.test(text(b)) && !other.test(text(b)));
+    if (b) { b.setAttribute('data-orderbot-click', '1'); return text(b); }
+  }
+  return '';
 }"""
 # The protection plan window: marks what to click next and returns its name: a "No, thanks" that is not chosen yet, then
 # Proceed; or, in a window without choices, its own "No thanks" button. '' = no such window (or it is still loading).
@@ -222,29 +262,50 @@ class EbayUS(EbayAU):
             super().open_address_form(page)
 
     def edit_typed_address(self, page):
-        """Open the edit form of an address the bot typed for an earlier customer. False: add a new one."""
-        rows = typed_addresses.typed(self.account, keep_addresses())
-        if not rows:
-            return False
+        """Open the edit form of an earlier customer's address. False: add a new one.
+
+        That is an address the bot remembers, or one with its own ZIP code as phone, which only the bot saves. With
+        names in agent.json "keep_addresses" (or "edit_addresses": true) it can also be the first address without such
+        a name, as on Amazon."""
+        kept = keep_addresses()
+        rows = typed_addresses.typed(self.account, kept)
         self.wait_for_address_list(page)
-        try:
-            found = page.evaluate(_MARK_EDIT_JS, [typed_addresses.words(r) for r in rows])
-        except Exception:
-            found = -1
-        if not isinstance(found, int) or not 0 <= found < len(rows):
-            log.info("      Ship to: no address the bot typed before is in the list")
+        found = {}
+        for _ in range(EDIT_LIST_S):
+            try:
+                found = page.evaluate(_MARK_EDIT_JS, [[typed_addresses.words(r) for r in rows], kept,
+                                                      bool(kept) or edit_addresses()])
+            except Exception:
+                found = {}
+            found = found if isinstance(found, dict) else {}
+            if found.get("seen") or found.get("how"):
+                break
+            page.wait_for_timeout(1000)   # the addresses are drawn after the list opens
+        how = found.get("how")
+        if not how:
+            if found.get("seen"):
+                log.info("      Ship to: %s saved addresses, none of them saved by the bot: a new one is added", found["seen"])
+            else:
+                log.info("      Ship to: no saved address with an Edit found: a new one is added; %s", page_buttons(page))
             return False
         log.info("      Ship to: Edit the address of an earlier customer (no new address is added)")
         click_loc(page, page.locator("[data-orderbot-click]").first)
         settle(page, 1200)
-        zip_code = str(rows[found]["postcode"]).split("-")[0]
+        zip_code = found.get("zip") or str(rows[found["row"]]["postcode"]).split("-")[0]
         for _ in range(EDIT_FORM_S):
             form = self.form_values(page)
             if form.get("postcode", "").startswith(zip_code):   # really that customer's form, and filled
-                self.typed_over, self.old_form = rows[found], form
+                if how == "look" and re.sub(r"\D", "", self.box_value(page, PHONE)) != zip_code:
+                    log.info("      that address was not saved by the bot: it stays as it is, a new one is added")
+                    break
+                self.old_form = form
+                self.typed_over = rows[found["row"]] if how == "typed" else {
+                    "name": f"{form.get('first name', '')} {form.get('last name', '')}".strip(),
+                    "address1": form.get("street address", ""), "postcode": form["postcode"]}
                 return True
             page.wait_for_timeout(1000)
-        log.warning("      the edit form of that address did not open: add a new address instead")
+        else:
+            log.warning("      the edit form of that address did not open: add a new address instead; %s", page_buttons(page))
         self.leave_edit_form(page)
         return False
 
@@ -256,19 +317,18 @@ class EbayUS(EbayAU):
             settle(page, 1200)
 
     @staticmethod
-    def form_values(page):
+    def box_value(page, selectors):
+        loc = first_visible(page, selectors, 300)
+        try:
+            return (loc.input_value(timeout=1500) or "").strip() if loc is not None else ""
+        except Exception:
+            return ""
+
+    def form_values(self, page):
         fields = {"first name": FIRST_NAME, "last name": LAST_NAME, "street address": STREET_1, "street address 2": STREET_2,
                   "city": SUBURB, "state": STATE, "postcode": POSTCODE}
-        out = {}
-        for what, selectors in fields.items():
-            loc = first_visible(page, selectors, 300)
-            try:
-                value = (loc.input_value(timeout=1500) or "").strip() if loc is not None else ""
-            except Exception:
-                value = ""
-            if value:
-                out[what] = value
-        return out
+        values = {what: self.box_value(page, selectors) for what, selectors in fields.items()}
+        return {what: value for what, value in values.items() if value}
 
     def type_address(self, page, line):
         super().type_address(page, line)
@@ -290,14 +350,29 @@ class EbayUS(EbayAU):
                               + "; not saved, not ordered; " + _where(page))
         self._line = line
 
+    def save_button(self, page):
+        """The edit form's Save button (it can need a moment to become clickable). None: not found."""
+        for _ in range(SAVE_BUTTON_S):
+            try:
+                name = page.evaluate(_MARK_SAVE_JS)
+            except Exception:
+                name = ""
+            if name:
+                return ["[data-orderbot-click]"]
+            if first_visible(page, SAVE_EDITED, 500) is not None:
+                return SAVE_EDITED
+            page.wait_for_timeout(1000)
+        return None
+
     def save_address(self, page, buttons=None):
-        if self.typed_over and first_visible(page, SAVE_EDITED, 5000) is None:
+        buttons = self.save_button(page) if self.typed_over else None
+        if self.typed_over and not buttons:
             log.warning("      the edit form has no Save button the bot knows (%s): add a new address instead",
                         page_buttons(page))
             self.leave_edit_form(page)
             super().open_address_form(page)
             super().type_address(page, self._line)
-        super().save_address(page, SAVE_EDITED if self.typed_over else None)
+        super().save_address(page, buttons)
 
     def wait_for_address_list(self, page, strict=False):
         """After Change: the list of addresses gets time to open."""

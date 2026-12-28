@@ -249,8 +249,9 @@ class EbayPage:
              id(ebay_au.STREET_2): "street address 2", id(ebay_au.SUBURB): "city", id(ebay_au.STATE): "state",
              id(ebay_au.POSTCODE): "postcode", id(ebay_au.PHONE): "phone"}
 
-    def __init__(self, book, save="Save", form=None, stubborn=()):
+    def __init__(self, book, save="Save", form=None, stubborn=(), phones=True):
         self.book, self.save_name, self.wrong_form, self.stubborn = list(book), save, form, set(stubborn)
+        self.phones = phones    # the list shows the phone of each address
         self.at, self.form, self.editing, self.mark, self.clicked = "closed", {}, None, None, []
 
     def wait_for_timeout(self, ms):
@@ -261,14 +262,28 @@ class EbayPage:
             self.mark = arg[0] if self.at == {"Change": "closed", "Add a new address": "list"}[arg[0]] else None
             return self.mark is not None
         if js == ebay_us._MARK_EDIT_JS and self.at == "list":
-            for i, words in enumerate(arg):
-                for n, a in enumerate(self.book):
+            rows, kept, anyone = arg
+            book = [(n, a, a["postcode"][:5], a.get("phone", "") if self.phones else "") for n, a in enumerate(self.book)
+                    if a.get("primary") != "Primary address"]
+            for i, words in enumerate(rows):
+                for n, a, zip_code, _ in book:
                     shown = f" {base._norm(' '.join(a.values()))} "
                     if all(f" {w} " in shown for w in words):
-                        self.mark = n
-                        return i
-            return -1
+                        return self.found("typed", n, i, zip_code)
+            free = [b for b in book if not any(base._norm(k) in base._norm(" ".join(b[1].values())) for k in kept)]
+            for how, fits in (("zip", lambda z, p: p == z), ("any", lambda z, p: anyone), ("look", lambda z, p: not p)):
+                for n, _, zip_code, phone in free:
+                    if fits(zip_code, phone):
+                        return self.found(how, n, -1, zip_code)
+            return {"how": "", "row": -1, "zip": "", "seen": len(book)}
+        if js == ebay_us._MARK_SAVE_JS:
+            self.mark = self.save_name if self.at == "form" and self.save_name.startswith("Save") else None
+            return self.mark or ""
         return "" if js == ebay_au._UNTICK_PRIMARY_JS else None
+
+    def found(self, how, n, row, zip_code):
+        self.mark = n
+        return {"how": how, "row": row, "zip": zip_code, "seen": len(self.book)}
 
     def locator(self, sel):
         assert sel == "[data-orderbot-click]"
@@ -285,11 +300,10 @@ class EbayPage:
         elif what == "Cancel":
             self.at, self.form = "closed", {}
         else:   # Add or Save
-            row = {k: v for k, v in self.form.items() if k != "phone"}
             if self.editing is None:
-                self.book.append(row)
+                self.book.append(dict(self.form))
             else:
-                self.book[self.editing] = row
+                self.book[self.editing] = dict(self.form)
             self.at = "closed"
 
 
@@ -298,14 +312,14 @@ class Box(Field):
         return self.form.get(self.what, "")
 
 
-def ebay_row(ln):
+def ebay_row(ln, phone=None):
     first, last = ln.ship_name.split()
     row = {"first name": first, "last name": last, "street address": ln.address1, "city": ln.city, "state": ln.state_code,
-           "postcode": ln.postcode}
+           "postcode": ln.postcode, "phone": ln.postcode[:5] if phone is None else phone}   # the bot's: the ZIP code
     return {**row, "street address 2": ln.address2} if ln.address2 else row
 
 
-EBAY_OWN = ebay_row(line("Own Name", "1 Home Rd", "", "Austin", "TX", "73301"))
+EBAY_OWN = ebay_row(line("Own Name", "1 Home Rd", "", "Austin", "TX", "73301"), phone="5125550100")
 
 
 @pytest.fixture
@@ -316,6 +330,8 @@ def ebay(monkeypatch):
         what = page.NAMES.get(id(selectors))
         if what:
             return Box(page.form, what)
+        if selectors == ["[data-orderbot-click]"]:
+            return page.mark
         name = "Add" if page.editing is None else page.save_name
         return name if any(f"('{name}')" in s for s in selectors) else None
 
@@ -341,6 +357,7 @@ def ebay(monkeypatch):
     monkeypatch.setattr(ebay_au, "choose_state", lambda page, sel, ln: put(page, "state", ln.state_code))
     monkeypatch.setattr(ebay_us, "page_buttons", lambda page: "buttons on the page: Keep")
     monkeypatch.setattr(ebay_us, "keep_addresses", lambda: [])
+    monkeypatch.setattr(ebay_us, "edit_addresses", lambda: False)
     return ebay_us.EbayUS(EBAY)
 
 
@@ -355,7 +372,7 @@ def test_ebay_adds_one_address_and_then_types_over_it(ebay):
     assert [r["name"] for r in ta.typed(EBAY)] == ["New Buyer"]
 
 
-@pytest.mark.parametrize("name", ["Save", "Done", "Update", "Save changes", "Add"])
+@pytest.mark.parametrize("name", ["Save", "Done", "Update", "Save changes", "Add", "Save and continue"])
 def test_ebay_knows_the_buttons_of_the_edit_form(ebay, name):
     ta.remember(EBAY, OLD)
     page = EbayPage([EBAY_OWN, ebay_row(OLD)], save=name)
@@ -379,10 +396,43 @@ def test_ebay_form_of_another_address_is_left_alone(ebay):
     assert page.book == [EBAY_OWN, ebay_row(OLD), ebay_row(line())] and "Cancel" in page.clicked
 
 
-def test_ebay_never_edits_an_address_it_did_not_type(ebay):
-    page = EbayPage([EBAY_OWN, ebay_row(OLD)])           # an old customer from before the bot noted its addresses
+@pytest.mark.parametrize("phones", [True, False])
+def test_ebay_types_over_an_older_customer_the_bot_did_not_note(ebay, phones):
+    book = [EBAY_OWN, ebay_row(OLD), ebay_row(line("Older Buyer", "3 Fir St", "", "Reno", "NV", "89501"))]
+    if not phones:
+        book = book[1:]                                   # the list shows no phone: the form does
+    page = EbayPage(book, phones=phones)
     ebay.add_customer_address(page, line())
-    assert page.clicked == ["Change", "Add a new address", "Add"] and page.book[:2] == [EBAY_OWN, ebay_row(OLD)]
+    assert page.clicked == ["Change", "Edit Buyer", "Save"] and len(page.book) == len(book)
+    assert [b["last name"] for b in page.book][-2:] == ["Buyer", "Buyer"] and ebay_row(OLD) not in page.book
+    assert [r["name"] for r in ta.typed(EBAY)] == ["New Buyer"]
+
+
+@pytest.mark.parametrize("phones", [True, False])
+def test_ebay_never_edits_an_address_the_bot_did_not_save(ebay, phones):
+    primary = {**ebay_row(OLD), "primary": "Primary address"}
+    page = EbayPage([primary, EBAY_OWN], phones=phones)
+    ebay.add_customer_address(page, line())
+    looked = [] if phones else ["Edit Name", "Cancel", "Change"]    # the phone in the form is not the ZIP code
+    assert page.clicked == ["Change", *looked, "Add a new address", "Add"]
+    assert page.book == [primary, EBAY_OWN, ebay_row(line())]
+
+
+def test_ebay_with_kept_names_takes_another_address_as_amazon_does(ebay, monkeypatch):
+    monkeypatch.setattr(ebay_us, "keep_addresses", lambda: ["Own Name"])
+    before_zip = ebay_row(OLD, phone="6025550100")        # saved before the bot typed the ZIP code as phone
+    page = EbayPage([EBAY_OWN, before_zip])
+    ebay.add_customer_address(page, line())
+    assert page.clicked == ["Change", "Edit Buyer", "Save"] and page.book[0] == EBAY_OWN and len(page.book) == 2
+    page = EbayPage([EBAY_OWN])                           # only the owner's own: never that one
+    ebay.add_customer_address(page, line())
+    assert page.clicked == ["Change", "Add a new address", "Add"] and page.book[0] == EBAY_OWN
+
+
+def test_ebay_two_customers_with_one_zip_code(ebay):
+    page = EbayPage([EBAY_OWN, ebay_row(line("Older Buyer", "3 Fir St", "", "Springfield", "IL", "62704"))])
+    ebay.add_customer_address(page, line())
+    assert page.clicked == ["Change", "Edit Buyer", "Save"] and page.book[1]["street address"] == "12 Main St"
 
 
 def test_ebay_does_not_save_what_is_left_of_the_earlier_customer(ebay):
