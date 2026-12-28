@@ -268,7 +268,7 @@ The laptop that buys the US orders of all stores, set up with one file. The AU l
 
 1. In the app, open a US store on the Orders page, click **Buying laptop**, then **Download setup**.
 2. On the laptop, double-click the file. It installs Python, the libraries and Chrome when they are missing.
-3. Type the last 4 digits of the card of each store, and the names on your own saved Amazon addresses.
+3. Type the last 4 digits of the card of each store, and the names on your own saved Amazon and eBay addresses.
 4. Sign in to each purchase account in the Chrome window that opens. It closes by itself.
 
 - Everything is in `%USERPROFILE%\SellerPilotOrderBot`: `app` (this repo), `python`, `start.bat`, `settings.bat`. Desktop
@@ -276,6 +276,13 @@ The laptop that buys the US orders of all stores, set up with one file. The AU l
 - `agent.json` gets `"buy_laptop": true`. With it: a store without a card in `store_cards` buys nothing, every purchase
   account has its own Chrome profile made from its name in the app (rename the account there: sign in again), only one
   such bot runs, and the bot updates itself from `main` when it has no order in work.
+- **Addresses (Amazon US and eBay US, every US laptop):** the bot types each customer over an address it saved for an
+  earlier customer (Edit), so the purchase account does not get a new address for every order. It remembers the
+  addresses it typed in `work/bot-addresses.json`, the last 10 per purchase account, and never edits an address by
+  itself that is not in it. An account without one gets one new address, which is then used for the orders after it.
+  Before saving, nothing of the earlier customer may be left in the form, and the order page must show the customer's
+  address. With names in `keep_addresses`, Amazon also takes the top address without such a name when none of the bot's
+  own is in the list, as on the AU laptop. Code: `vendors/typed_addresses.py`.
 - Only one laptop may buy the US orders. Setup asks to close a `run_agent.bat` window, and never closes it itself.
 - Code: `setup/buyer.ps1` (windows), `setup/common.ps1` (shared with the fetch laptop's `setup.ps1`), `buyer_setup.py`.
 

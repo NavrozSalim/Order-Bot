@@ -6,12 +6,13 @@ from datetime import date
 from decimal import Decimal
 
 from core import delivery as dl
-from core.address import split_name
+from core.address import split_name, state_code
 from core.price import parse_price
 from core.stock import IN_STOCK_NO_NUMBER, parse_stock
 from .base import (goto, click_loc, scroll_to, type_into, Vendor, VendorError, body_text, choose_state, click_optional,
                    click_required, fill_field, card_shown, listed_cards,
                    address_keys, find_required, first_visible, page_buttons, settle, wait_visible)
+from . import typed_addresses
 
 log = logging.getLogger("orderbot")
 
@@ -24,6 +25,9 @@ class Amazon(Vendor):
     # the account's location for every order. Checkout has the customer's address and stops an order Amazon cannot
     # deliver, delivers too late or charges too much for.
     sets_postcode = False
+    # The next customer is typed over an address the bot typed for an earlier one (typed_addresses.py).
+    reuses_typed = True
+    _no_address_list = False
     stock_selectors = ["#availability", "#availabilityInsideBuyBox_feature_div", "#outOfStock"]
     price_selectors = ["#corePrice_feature_div .a-offscreen", "#corePriceDisplay_desktop_feature_div .a-offscreen",
                        "#apex_desktop .a-price .a-offscreen", "#price_inside_buybox", "#priceblock_ourprice"]
@@ -81,8 +85,11 @@ class Amazon(Vendor):
         self._ship_name = line.ship_name
         self._edit_tried = False
         self.edited_address = ""
+        self.typed_over = None
+        self._no_address_list = False
         log.info("      address form")
         self.open_new_address_form(page)
+        before = self.earlier_customer(page) if self.reuses_typed and self.edited_address else {}
         # Country first and only when it differs: choosing a country redraws the form and clears it.
         self.set_country(page, line)
         fill_field(page, _inp("enterAddressFullName"), line.ship_name, "full name")
@@ -108,7 +115,10 @@ class Amazon(Vendor):
         log.info("      suburb")
         self.set_suburb(page, line)
         log.info("      state")
-        if not _value(page, STATE_FIELDS):  # Amazon AU sets the state from postcode + suburb
+        state = _value(page, STATE_FIELDS)
+        if self.reuses_typed and state and state_code(state, line.country) != line.state_code:
+            choose_state(page, STATE_FIELDS, line)   # Amazon US keeps the earlier customer's state in the form
+        elif not state:  # Amazon AU sets the state from postcode + suburb
             try:
                 choose_state(page, STATE_FIELDS, line)
             except VendorError:
@@ -116,6 +126,7 @@ class Amazon(Vendor):
         if loc is None:
             fill_field(page, _inp("enterAddressPostalCode"), line.postcode, "postcode")
         self.refill_cleared(page, line)
+        self.check_nothing_left(page, line, before)
         log.info("      save address (Use this address)")
         self.save_new_address(page)
         if re.search(r"did you mean|suggested address|verify your address", body_text(page), re.I):
@@ -123,6 +134,8 @@ class Amazon(Vendor):
             if not click_optional(page, KEEP_ENTERED_ADDRESS, 4000):
                 raise VendorError("Amazon suggested a different address; not confirmed; " + page_buttons(page))
             settle(page, 2000)
+        if self.reuses_typed:
+            typed_addresses.remember(self.account, line, self.typed_over)
         log.info("      address list / payment")
         self.address_to_review(page, line)
         self.recover_checkout_error(page, line)
@@ -370,6 +383,69 @@ class Amazon(Vendor):
             page.wait_for_timeout(1500)
         return True
 
+    def edit_typed_address(self, page):
+        """Amazon US, on the list of saved addresses: click "Edit" on an address the bot typed for an earlier customer.
+        False when there is none in the list, or the page does not show the list."""
+        rows = typed_addresses.typed(self.account, keep_addresses())
+        more = False
+        for _ in range(TYPED_LOOKS if rows else 0):
+            try:
+                found = page.evaluate(_EDIT_TYPED_JS, [typed_addresses.words(r) for r in rows])
+            except Exception:
+                return False
+            if isinstance(found, int) and 0 <= found < len(rows):
+                self._edit_tried = True
+                self.typed_over = rows[found]
+                self.edited_address = rows[found]["name"]
+                log.info("      type over the address of an earlier customer (no new address is added)")
+                return True
+            if found == "no list" and (first_visible(page, CHANGE_ADDRESS_LINKS, 300) is not None
+                                       or first_visible(page, ADD_ADDRESS_LINKS, 300) is None):
+                self._no_address_list = True   # another page of the checkout: its Change opens the list
+                return False
+            if found == "not listed":
+                if more or not click_optional(page, SHOW_MORE_ADDRESSES, 1500):  # older addresses are folded away
+                    log.info("      no address the bot typed before is in the list")
+                    return False
+                more = True
+                continue
+            page.wait_for_timeout(1000)   # the list is still being drawn
+        return False
+
+    def earlier_customer(self, page):
+        """The earlier customer's details in the edit form. {} when it stays empty: Edit did not open it and "Add a new
+        delivery address" did, so an address is added after all."""
+        for _ in range(TYPED_LOOKS):
+            values = self.old_values(page)
+            if values.get("full name"):
+                return values
+            page.wait_for_timeout(1000)
+        log.info("      the address could not be edited: a new one is added")
+        self.typed_over, self.edited_address = None, ""
+        return {}
+
+    @staticmethod
+    def old_values(page):
+        """What the open address form shows."""
+        fields = {"full name": _inp("enterAddressFullName"), "address 1": _inp("enterAddressLine1"),
+                  "address 2": _inp("enterAddressLine2"), "city": _inp("enterAddressCity"), "state": STATE_FIELDS,
+                  "postcode": _inp("enterAddressPostalCode")}
+        return {what: v for what, v in ((what, _value(page, sel)) for what, sel in fields.items()) if v}
+
+    def check_nothing_left(self, page, line, before):
+        """An address typed over an earlier customer's must have nothing of that customer left in it."""
+        if not before:
+            return
+        after = self.old_values(page)
+        for values in (before, after):   # "Arizona" and "AZ" are the same state
+            values["state"] = state_code(values.get("state"), line.country)
+        left = typed_addresses.left_over(before, after, {
+            "full name": line.ship_name, "address 1": line.address1, "address 2": line.address2, "city": line.city,
+            "state": line.state_code, "postcode": line.postcode})
+        if left:
+            raise VendorError("the address form still shows the earlier customer's " + ", ".join(left)
+                              + "; not saved, not ordered; " + _form_fields(page))
+
     def edit_old_address(self, page):
         """On the list of saved addresses: click "Edit address" on an old customer's address so the new
         customer's address is typed over it (the account does not fill up with addresses).
@@ -377,10 +453,12 @@ class Amazon(Vendor):
         Amazon lists the address used last at the top, so that is the one edited. Never an address whose row shows
         a name from ``keep_addresses`` (agent.json). Switched on by a keep list or by agent.json
         "edit_addresses": true; with neither, nothing is edited and a new address is added as before. Done once
-        per order.
+        per order. Amazon US first looks for an address the bot typed itself, which needs no setting.
         """
         if getattr(self, "_edit_tried", False):
             return False
+        if self.reuses_typed and self.edit_typed_address(page):
+            return True
         keep = keep_addresses()
         if not keep and not edit_addresses():
             return False
@@ -407,6 +485,10 @@ class Amazon(Vendor):
             if self.before_you_go(page):
                 continue
             if self.edit_old_address(page):  # reuse an old customer's address instead of adding one
+                settle(page, 800)
+                continue
+            if self._no_address_list and click_optional(page, CHANGE_ADDRESS_LINKS, 1500):
+                self._no_address_list = False
                 settle(page, 800)
                 continue
             if click_optional(page, ADD_ADDRESS_LINKS, 2500):
@@ -1300,4 +1382,31 @@ _EDIT_ADDRESS_JS = r"""(keep) => {
     return (row.innerText || '').trim().split('\n').map(s => s.trim()).find(Boolean) || 'address';
   }
   return null;
+}"""
+
+
+TYPED_LOOKS = 6   # of about 1 s: the list of saved addresses is drawn after the page
+# Amazon US, the list of saved addresses: click "Edit" in the row of the first of ``rows`` (each: words the row must all
+# show). Returns its number, "not listed" or "no list".
+_EDIT_TYPED_JS = r"""(rows) => {
+  const norm = t => ' ' + (t || '').toUpperCase().replace(/[^A-Z0-9]+/g, ' ').trim() + ' ';
+  const vis = e => { const r = e.getBoundingClientRect(), s = getComputedStyle(e);
+    return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none'; };
+  const list = [];
+  for (const r of document.querySelectorAll('input[type=radio]')) {
+    let row = r;
+    for (let i = 0; i < 6 && row.parentElement && row.parentElement.querySelectorAll('input[type=radio]').length === 1; i++)
+      row = row.parentElement;
+    if (row === r || !vis(row)) continue;
+    const name = a => norm((a.innerText || '') + ' ' + (a.getAttribute('aria-label') || ''));
+    const edit = [...row.querySelectorAll('a, button, [role=button]')].filter(vis)
+      .find(a => / EDIT ADDRESS /.test(name(a)) || /^ EDIT( EDIT)? $/.test(name(a)));
+    if (edit) list.push([norm(row.innerText), edit]);
+  }
+  if (!list.length) return 'no list';
+  for (let i = 0; i < rows.length; i++) {
+    const hit = list.find(([text]) => rows[i].length && rows[i].every(w => text.includes(' ' + w + ' ')));
+    if (hit) { hit[1].click(); return i; }
+  }
+  return 'not listed';
 }"""

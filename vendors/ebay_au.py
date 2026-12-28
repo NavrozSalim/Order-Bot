@@ -56,6 +56,7 @@ class EbayAU(Ebay):
     SITE = "ebay.com.au"        # the success page is looked for on this site
     KEEP_PROVIDED = False       # eBay's address check: False = "We recommend", True = "You provided" (eBay US)
     COUNTRY_WORD = "australia"  # said once per address: twice in the Send to box = the list of addresses is open
+    typed_over = None           # eBay US: the earlier customer's address this order was typed over
 
     def set_delivery_postcode(self, page, line):
         """Ask the item's postage calculator about the customer's postcode; stop when it doesn't post there.
@@ -164,7 +165,8 @@ class EbayAU(Ebay):
             elif picked == "list":  # the list is open but the customer's address is not (yet) in it
                 self.address_list_seen = True
                 settle(page, 1000)
-            elif opened < 2 and re.search(r"select an? (delivery|shipping) address", self.send_to_text(page).lower()) \
+            elif opened < 2 and (self.typed_over or re.search(r"select an? (delivery|shipping) address",
+                                                              self.send_to_text(page).lower())) \
                     and self._click_in_send_to(page, "Change", strict=True):
                 opened += 1
                 log.info("      Send to: Change (open the list of addresses)")
@@ -204,12 +206,19 @@ class EbayAU(Ebay):
         if not self._click_in_send_to(page, "Change"):
             raise VendorError("'Change' not found under Send to; not ordered; " + _where(page))
         settle(page, 1200)
+        self.open_address_form(page)
+        self.type_address(page, line)
+        self.save_address(page)
+
+    def open_address_form(self, page):
         log.info("      Send to: Add a new address")
         if not self._click_in_send_to(page, "Add a new address"):
             raise VendorError("'Add a new address' not found; not ordered; " + _where(page))
         settle(page, 1200)
         if first_visible(page, FIRST_NAME, 10000) is None:
             raise VendorError("the new address form did not open; not ordered; " + _where(page))
+
+    def type_address(self, page, line):
         first, last = split_name(line.ship_name)
         fill_field(page, FIRST_NAME, first, "first name")
         fill_field(page, LAST_NAME, last or first, "last name")
@@ -227,10 +236,12 @@ class EbayAU(Ebay):
             raise VendorError("could not untick 'Save as primary address'; not ordered")
         log.info("      Save as primary address: %s", "unticked" if state in ("unticked", "already") else "not shown")
         pause(page)
-        add = first_visible(page, ADD_ADDRESS, 5000)
+
+    def save_address(self, page, buttons=None):
+        add = first_visible(page, buttons or ADD_ADDRESS, 5000)
         if add is None:
             raise VendorError("'Add' button of the address form not found; not ordered; " + _where(page))
-        log.info("      click Add")
+        log.info("      click %s", "Save" if buttons else "Add")
         click_loc(page, add)
         for _ in range(20):
             settle(page, 800)

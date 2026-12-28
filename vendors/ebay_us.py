@@ -3,8 +3,10 @@
 1. Product page: stock, price and quantity as for every vendor, then **Buy It Now** (eBay's postage calculator
    is AU-only here; eBay refuses an address it does not ship to at checkout). When eBay offers a protection plan
    ("Additional service"), **No, thanks** is chosen and then **Proceed**: a plan is never bought.
-2. Checkout, "Ship to": **Change** -> **Add a new address** -> the customer's name, street, city, state, ZIP code;
-   the phone box gets the customer's ZIP code (never their phone number); "Save as primary address" unticked.
+2. Checkout, "Ship to": **Change** -> **Edit** of an address the bot typed for an earlier customer, so the account
+   does not get a new address for every order (``typed_addresses``; none there yet: **Add a new address**) -> the
+   customer's name, street, city, state, ZIP code; the phone box gets the customer's ZIP code (never their phone
+   number); "Save as primary address" unticked.
    When eBay then offers "We recommend" / "You provided", **You provided** (the address as typed) is kept.
 3. Review: quantity, the delivery option by the 7-day rule, Order total within Max Total (as eBay AU).
 4. Only with --place, paid with the store's own card when agent.json "store_cards" names one for this store
@@ -20,10 +22,16 @@ import json
 import logging
 import re
 
+from core.address import split_name, state_code
 from core.attention import wait_for_human
 from core.browser import ROOT
-from .base import ChallengeError, VendorError, body_text, click_loc, find_required, first_visible, settle
-from .ebay_au import _MARK_IN_SEND_TO_JS, EbayAU, _where
+
+from . import typed_addresses
+from .amazon import keep_addresses
+from .base import (ChallengeError, VendorError, body_text, click_loc, click_optional, find_required, first_visible,
+                   page_buttons, settle)
+from .ebay_au import (_MARK_IN_SEND_TO_JS, ADD_ADDRESS, FIRST_NAME, LAST_NAME, POSTCODE, STATE, STREET_1, STREET_2, SUBURB,
+                      EbayAU, _where)
 
 log = logging.getLogger("orderbot")
 
@@ -42,6 +50,11 @@ CHANGE_ANYWHERE_S = 5  # until then only the Change of Ship to counts, not anoth
 ADDRESS_LIST_S = 20    # after Change, how long "Add a new address" may take
 CHANGE_AGAIN_S = 8     # Change did nothing (the page was not ready for it): click it once more
 
+EDIT_FORM_S = 10       # after Edit, how long the form with the earlier customer's address may take
+SAVE_EDITED = [f"button:text-is('{t}')" for t in (
+    "Save", "Save changes", "Save address", "Update", "Update address", "Done")] + ADD_ADDRESS
+CANCEL_ADDRESS = ["button:text-is('Cancel')", "a:text-is('Cancel')"]
+
 OFFER_CLICKS = 8   # clicks in offer windows per item, so a window that will not close cannot hold the bot forever
 
 # Shared by the two scripts below: the page with every open shadow root in it (querySelectorAll does not look inside
@@ -57,6 +70,31 @@ _DEEP_JS = r"""
   const text = e => e instanceof ShadowRoot ? clean([...e.children].map(c => c.innerText || '').join(' ')) : clean(e.innerText || e.value);
   const buttons = 'button, a, [role=button], input[type=submit], input[type=button]';
 """
+# The list of addresses under Ship to: marks the Edit of the first of ``rows`` (each: words the address must all show) and
+# returns its number, or -1. Never the account's primary address.
+_MARK_EDIT_JS = r"""(rows) => {
+  const norm = t => ' ' + (t || '').toUpperCase().replace(/[^A-Z0-9]+/g, ' ').trim() + ' ';
+  const vis = e => { const r = e.getBoundingClientRect(), s = getComputedStyle(e);
+    return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none'; };
+  const label = e => ((e.innerText || e.textContent || '') + ' ' + (e.getAttribute('aria-label') || '')).trim();
+  document.querySelectorAll('[data-orderbot-click]').forEach(e => e.removeAttribute('data-orderbot-click'));
+  const edits = [...document.querySelectorAll('a, button, [role=button], [role=link]')]
+    .filter(e => vis(e) && label(e).length < 160 && /^edit\b/i.test(label(e)));
+  const list = edits.map(b => {   // the address's own row: up to where another address or section begins
+    let row = null;
+    for (let box = b.parentElement, k = 0; k < 7 && box; k++, box = box.parentElement) {
+      if (edits.filter(o => box.contains(o)).length > 1 || box.querySelectorAll('h1, h2, h3').length > 1) break;
+      row = box;
+    }
+    return [row ? norm(row.innerText) : '', b];
+  });
+  for (let i = 0; i < rows.length; i++) {
+    const hit = list.find(([text]) => rows[i].length && rows[i].every(w => text.includes(' ' + w + ' '))
+      && !/ (PRIMARY|DEFAULT) /.test(text));
+    if (hit) { hit[1].setAttribute('data-orderbot-click', '1'); return i; }
+  }
+  return -1;
+}"""
 # The protection plan window: marks what to click next and returns its name: a "No, thanks" that is not chosen yet, then
 # Proceed; or, in a window without choices, its own "No thanks" button. '' = no such window (or it is still loading).
 _MARK_OFFER_JS = "() => {" + _DEEP_JS + r"""
@@ -173,6 +211,104 @@ class EbayUS(EbayAU):
         raise VendorError(f"eBay checkout opened but showed no 'Change' under Ship to within {CHECKOUT_LOAD_S} s; "
                           f"not ordered; page shows: {shows or 'nothing'}; " + _where(page))
 
+    # ---- Ship to: the customer typed over an address the bot typed before ---------------------------------
+    def add_customer_address(self, page, line):
+        self.typed_over, self.old_form = None, {}
+        super().add_customer_address(page, line)
+        typed_addresses.remember(self.account, line, self.typed_over)
+
+    def open_address_form(self, page):
+        if not self.edit_typed_address(page):
+            super().open_address_form(page)
+
+    def edit_typed_address(self, page):
+        """Open the edit form of an address the bot typed for an earlier customer. False: add a new one."""
+        rows = typed_addresses.typed(self.account, keep_addresses())
+        if not rows:
+            return False
+        self.wait_for_address_list(page)
+        try:
+            found = page.evaluate(_MARK_EDIT_JS, [typed_addresses.words(r) for r in rows])
+        except Exception:
+            found = -1
+        if not isinstance(found, int) or not 0 <= found < len(rows):
+            log.info("      Ship to: no address the bot typed before is in the list")
+            return False
+        log.info("      Ship to: Edit the address of an earlier customer (no new address is added)")
+        click_loc(page, page.locator("[data-orderbot-click]").first)
+        settle(page, 1200)
+        zip_code = str(rows[found]["postcode"]).split("-")[0]
+        for _ in range(EDIT_FORM_S):
+            form = self.form_values(page)
+            if form.get("postcode", "").startswith(zip_code):   # really that customer's form, and filled
+                self.typed_over, self.old_form = rows[found], form
+                return True
+            page.wait_for_timeout(1000)
+        log.warning("      the edit form of that address did not open: add a new address instead")
+        self.leave_edit_form(page)
+        return False
+
+    def leave_edit_form(self, page):
+        self.typed_over, self.old_form = None, {}
+        click_optional(page, CANCEL_ADDRESS, 1500)
+        if not self._in_send_to(page, "Add a new address"):
+            self._click_in_send_to(page, "Change", True)
+            settle(page, 1200)
+
+    @staticmethod
+    def form_values(page):
+        fields = {"first name": FIRST_NAME, "last name": LAST_NAME, "street address": STREET_1, "street address 2": STREET_2,
+                  "city": SUBURB, "state": STATE, "postcode": POSTCODE}
+        out = {}
+        for what, selectors in fields.items():
+            loc = first_visible(page, selectors, 300)
+            try:
+                value = (loc.input_value(timeout=1500) or "").strip() if loc is not None else ""
+            except Exception:
+                value = ""
+            if value:
+                out[what] = value
+        return out
+
+    def type_address(self, page, line):
+        super().type_address(page, line)
+        if not self.typed_over:
+            return
+        if not line.address2 and self.old_form.get("street address 2"):
+            second = first_visible(page, STREET_2, 1000)
+            if second is not None:
+                second.fill("")
+        before, after = dict(self.old_form), self.form_values(page)
+        for values in (before, after):   # "Arizona" and "AZ" are the same state
+            values["state"] = state_code(values.get("state"), line.country)
+        first, last = split_name(line.ship_name)
+        left = typed_addresses.left_over(before, after, {
+            "first name": first, "last name": last or first, "street address": line.address1,
+            "street address 2": line.address2, "city": line.city, "state": line.state_code, "postcode": line.postcode})
+        if left:
+            raise VendorError("the address form still shows the earlier customer's " + ", ".join(left)
+                              + "; not saved, not ordered; " + _where(page))
+        self._line = line
+
+    def save_address(self, page, buttons=None):
+        if self.typed_over and first_visible(page, SAVE_EDITED, 5000) is None:
+            log.warning("      the edit form has no Save button the bot knows (%s): add a new address instead",
+                        page_buttons(page))
+            self.leave_edit_form(page)
+            super().open_address_form(page)
+            super().type_address(page, self._line)
+        super().save_address(page, SAVE_EDITED if self.typed_over else None)
+
+    def wait_for_address_list(self, page, strict=False):
+        """After Change: the list of addresses gets time to open."""
+        for second in range(ADDRESS_LIST_S):
+            if self._in_send_to(page, "Add a new address", strict):
+                break
+            if second == CHANGE_AGAIN_S and self._in_send_to(page, "Change", True):
+                log.info("      the list of addresses did not open: click Change again")
+                super()._click_in_send_to(page, "Change", True)
+            page.wait_for_timeout(1000)
+
     def _in_send_to(self, page, text, strict=False):
         """Is that button there? (Nothing is clicked.)"""
         try:
@@ -183,13 +319,7 @@ class EbayUS(EbayAU):
     def _click_in_send_to(self, page, text, strict=False):
         """As eBay AU, but the list of addresses gets time to open after Change."""
         if text == "Add a new address":
-            for second in range(ADDRESS_LIST_S):
-                if self._in_send_to(page, text, strict):
-                    break
-                if second == CHANGE_AGAIN_S and self._in_send_to(page, "Change", True):
-                    log.info("      the list of addresses did not open: click Change again")
-                    super()._click_in_send_to(page, "Change", True)
-                page.wait_for_timeout(1000)
+            self.wait_for_address_list(page, strict)
         return super()._click_in_send_to(page, text, strict)
 
     def checkout_clue(self, page):

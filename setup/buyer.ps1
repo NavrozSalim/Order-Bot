@@ -51,8 +51,8 @@ function New-SettingsForm($info) {
         $y += 34
     }
     $keepLabel = New-Object System.Windows.Forms.Label -Property @{
-        Text = "Names on your own saved Amazon addresses, with a comma between them. The bot never changes those. " +
-            "For other orders it reuses the last customer's address. Empty: it adds a new address for every order."
+        Text = "Names on your own saved Amazon and eBay addresses, with a comma between them. The bot never changes " +
+            "those. It types each new customer over an address it saved for an earlier customer."
         Location = '16,344'; Size = '488,64'
     }
     $keep = New-Object System.Windows.Forms.TextBox -Property @{ Text = $info.keep_addresses; Location = '16,412'; Size = '488,26' }
