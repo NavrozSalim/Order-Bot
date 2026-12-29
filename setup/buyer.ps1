@@ -36,6 +36,37 @@ function Test-SameLaptop {
     if ($answer -ne 'Yes') { throw "Nothing was changed. Run this file on the $($who.new) buying laptop." }
 }
 
+function Test-SharedAccounts($info) {
+    # The app picks the same account for the stores of two laptops when a store was not given its own.
+    $shared = @($info.accounts | Where-Object { $_.also_on })
+    if ($shared.Count -eq 0) { return }
+    $list = ($shared | ForEach-Object { "-  $($_.name): also on the $($_.also_on) buying laptop" }) -join "`n"
+    $answer = Show-Message ("In the app, the stores of this laptop buy with a purchase account of another laptop:`n`n$list`n`n" +
+        "Is it really the same Amazon or eBay login on both laptops?`n`n" +
+        "No: stop here. In the app, open Store Settings, Auto Purchasing of each store of this laptop and add its own " +
+        "purchase account. Then double-click this file again.") 'YesNo' 'Warning'
+    if ($answer -ne 'Yes') { throw 'Stopped: give the stores of this laptop their own purchase account in the app first.' }
+}
+
+function Set-SignIn($info) {
+    # Returns the exit code of the sign-in step. A closed Chrome can be opened again from here.
+    $list = (@($info.accounts) | ForEach-Object { "-  $($_.shop): $($_.name)$(if ($_.email) { " ($($_.email))" })" }) -join "`n"
+    [void](Show-Message ("The bot's own Chrome now opens for each purchase account, one after the other:`n`n$list`n`n" +
+        "It opens empty and there is no profile to choose: Chrome does not let a bot use the profiles of your normal " +
+        "Chrome or Edge. Sign in to the shop there, once. The bot stays signed in after that.`n`n" +
+        "Do not close the window. It closes by itself when you are signed in."))
+    while ($true) {
+        # -u: its messages show at once. Python keeps them until the end when they go through a pipe.
+        & $python -u buyer_setup.py sign-in | Out-Host
+        $result = $LASTEXITCODE
+        if ($result -eq 0) { return 0 }
+        $answer = Show-Message ("Not every purchase account is signed in yet. The black window says which one.`n`n" +
+            "Retry: open the bot's Chrome again.`n" +
+            "Cancel: do it later with 'US order bot settings' on the desktop. Nothing is bought with that account until then.") 'RetryCancel' 'Warning'
+        if ($answer -ne 'Retry') { return $result }
+    }
+}
+
 function New-SettingsForm($info) {
     # One box per store for its card, and the address names that stay untouched. Tag: the boxes, for Read-SettingsForm.
     $form = New-Object System.Windows.Forms.Form -Property @{
@@ -142,19 +173,14 @@ try {
     if (@($info.stores).Count -eq 0) { throw 'This laptop has no US store with an Auto buying vendor yet. Give it one in the app: Orders, Buying laptops.' }
     $title = "$($info.name) buying laptop setup"
     Write-Host "  This is the $($info.name) buying laptop."
+    Test-SharedAccounts $info
     Write-Step 5 'The card of each store'
     Set-Cards $info
     $start = Add-Shortcuts
     Write-Step 6 'IP of this laptop (SoftEther)'
     Set-Connection "the stores of the $($info.name) buying laptop"
     Write-Step 7 'Sign in to the purchase accounts'
-    $list = (@($info.accounts) | ForEach-Object { "-  $($_.shop): $($_.name)$(if ($_.email) { " ($($_.email))" })" }) -join "`n"
-    [void](Show-Message ("Chrome now opens for each purchase account, one after the other:`n`n$list`n`n" +
-        "Sign in to the shop in that window. Chrome closes by itself when it is signed in.`n`n" +
-        "This is the bot's own Chrome, so sign in here even when your normal Chrome is signed in already."))
-    # -u: its messages show at once. Python keeps them until the end when they go through a pipe.
-    & $python -u buyer_setup.py sign-in | Out-Host
-    $result = $LASTEXITCODE
+    $result = Set-SignIn $info
     Write-Step 8 'Start the bot'
     Start-Process -FilePath $start -WorkingDirectory $root
     if ($result -eq 0) {
@@ -163,10 +189,8 @@ try {
             "It buys the orders you process in the app, and those of the scheduled ordering times you set there. " +
             "Process one order first and check it in the purchase account."))
     } else {
-        [void](Show-Message ("The bot is installed and running, but not every purchase account is signed in.`n`n" +
-            "The black window says which one. Double-click 'US order bot settings' on the desktop to sign in.") 'OK' 'Warning')
         Write-Host ''
-        Write-Host '  Not every purchase account is signed in. See above.' -ForegroundColor Yellow
+        Write-Host "  The bot runs, but not every purchase account is signed in. Double-click 'US order bot settings' to sign in." -ForegroundColor Yellow
         exit 1
     }
     exit 0

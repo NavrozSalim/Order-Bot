@@ -289,8 +289,11 @@ up by hand (`run_agent.bat`) work as before.
    then **Download setup**. Choose the purchase account of each store first (Store Settings, Auto Purchasing).
 2. On the laptop, double-click the file. It installs Python, the libraries and Chrome when they are missing.
 3. Type the last 4 digits of the card of each store, and the names on your own saved Amazon and eBay addresses.
-4. Pick the SoftEther connection (IP) of this laptop, or "No VPN: this laptop's own internet".
-5. Sign in to each purchase account in the Chrome window that opens. It closes by itself.
+4. Pick the SoftEther connection (IP) of this laptop, or "No VPN: this laptop's own internet". Add the connection in
+   SoftEther VPN Client before the setup.
+5. Sign in to each purchase account in the Chrome window that opens. It closes by itself. It is the bot's own Chrome and
+   opens empty: Chrome lets no program drive the profiles of the normal Chrome (or Edge), and a copy opens signed out.
+   Setup offers to open it again when it was closed too early.
 
 - **IP:** the bot checks it before every order and connects it again when it is off. On another IP it buys nothing and
   the order says so. Setup warns when a fetch bot or listing bot is on the same laptop: they would change the IP under
@@ -309,6 +312,8 @@ up by hand (`run_agent.bat`) work as before.
   Before saving, nothing of the earlier customer may be left in the form, and the order page must show the customer's
   address. With names in `keep_addresses`, Amazon and eBay US also take the first address without such a name when none
   of the bot's own is in the list. Code: `vendors/typed_addresses.py`, `edit_typed_address` in the two US shops.
+- Setup stops when a purchase account of this laptop is also the one of another buying laptop, unless the person says it
+  really is the same login: the stores were not given their own account in the app.
 - Two laptops never share a store. The setup file of another buying laptop is noticed: setup asks before it changes which
   laptop this one is. Setup asks to close a `run_agent.bat` window, and never closes it itself.
 - Code: `setup/buyer.ps1` (windows), `setup/common.ps1` (shared with the fetch laptop's `setup.ps1`), `buyer_setup.py`.

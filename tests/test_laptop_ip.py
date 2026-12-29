@@ -193,12 +193,14 @@ def test_the_ip_window_shows_who_uses_a_connection(tmp_path):
     assert shown["known"] and [(r["used"], r["chosen"]) for r in shown["rows"]] == [("", True), ("", False)]
 
 
-@pytest.mark.parametrize("cfg", [{"store_cards": {"WMS": "1234"}}, {"chrome_profile": "Default"}])
-def test_a_laptop_from_before_the_ip_question_stays_on_its_own_internet(tmp_path, cfg):
+@pytest.mark.parametrize("cfg, known", [({"store_cards": {"WMS": "1234"}}, False), ({"chrome_profile": "Default"}, True)])
+def test_the_ip_question_is_left_out_only_when_it_was_answered(tmp_path, cfg, known):
+    """The cards are typed one step before the IP, so they do not say that the laptop was set up earlier."""
     laptop_setup.write_config({"server": "s", "token": "t", "vpn_account": "", **cfg}, tmp_path)
-    assert laptop_ip.connections(tmp_path, {}, SoftEther().vpn)["known"]
+    assert laptop_ip.connections(tmp_path, {}, SoftEther().vpn)["known"] is known
     laptop_ip.save(tmp_path, {"SPH_VPN": "", "SPH_IP": OWN})
     assert (laptop_setup.read_config(tmp_path)["vpn_account"], laptop_setup.read_config(tmp_path)["vpn_ip"]) == ("", "")
+    assert laptop_ip.connections(tmp_path, {}, SoftEther().vpn)["known"]
 
 
 # ---------------------------------------------------------------- Chrome is closed before the IP changes
@@ -454,5 +456,7 @@ def test_setup_scripts_and_steps_agree():
     # The IP is right before anybody signs in to a purchase account.
     buyer = (setup / "buyer.ps1").read_text(encoding="ascii")
     assert buyer.index("    Test-SameLaptop\n") < buyer.index("buyer_setup.py configure")
-    assert buyer.index("    Set-Connection ") < buyer.index("buyer_setup.py sign-in")
+    main = buyer[buyer.index("\ntry {"):]
+    assert main.index("Test-SharedAccounts $info") < main.index("Set-Cards $info") < main.index("    Set-Connection ") \
+        < main.index("Set-SignIn $info")
     assert json.dumps(sorted(set(fa.HOLD_FILE.split("/")))) == '["hold.txt", "work"]'

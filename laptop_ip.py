@@ -31,7 +31,7 @@ def connections(root=ROOT, env=os.environ, vpn=LaptopVpn):
     for name, cfg in fetch_accounts.settings(root).items():
         if cfg.get("vpn_account") and name != mine.get("account"):
             used.setdefault(cfg["vpn_account"], []).append(name)
-    known = any(mine.get(key) for key in ("ip_chosen", "store_cards", "chrome_profile", "etsy_chrome_profile"))
+    known = any(mine.get(key) for key in ("ip_chosen", "chrome_profile", "etsy_chrome_profile"))
     return {"known": known, "rows": [
         {**c, "used": " and ".join(used.get(c["name"], [])), "chosen": c["name"] == mine.get("vpn_account")}
         for c in vpn().connections()]}
