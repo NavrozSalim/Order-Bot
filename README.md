@@ -323,6 +323,9 @@ up by hand (`run_agent.bat`) work as before.
   or the key is gone, nothing is bought and the order says so: run **US order bot settings** again.
 - Setup stops when a purchase account of this laptop is also the one of another buying laptop, unless the person says it
   really is the same login: the stores were not given their own account in the app.
+- **Two groups of stores on one laptop**, for example one in Chrome and the other in Edge: one laptop in the app with the
+  stores of both (Change stores), not two. Setup asks for each purchase account which browser and profile it is in. The
+  orders are bought one after the other, all on the one IP of that laptop.
 - Two laptops never share a store. The setup file of another buying laptop is noticed: setup asks before it changes which
   laptop this one is. Setup asks to close a `run_agent.bat` window, and never closes it itself.
 - Code: `setup/buyer.ps1` (windows), `setup/common.ps1` (shared with the fetch laptop's `setup.ps1`), `buyer_setup.py`.

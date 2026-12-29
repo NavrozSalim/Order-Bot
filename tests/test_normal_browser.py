@@ -134,6 +134,21 @@ def test_the_bot_connects_to_that_profile_with_its_key(tmp_path):
     assert said == ["      connecting to the Edge profile AMH"]
 
 
+def test_two_groups_of_stores_on_one_laptop_each_use_their_own_browser(tmp_path):
+    env = laptop(tmp_path)
+    chrome = tmp_path / "pf" / "Google" / "Chrome" / "Application" / "chrome.exe"
+    chrome.parent.mkdir(parents=True)
+    chrome.write_text("x")
+    (nb.user_data("chrome", env) / "Default" / "Extensions" / nb.EXTENSION_ID).mkdir(parents=True)
+    use(tmp_path, env, account="AMH Amazon", browser="chrome", profile="Default", key="c" * 43)
+    use(tmp_path, env, account="SSL Amazon", key="e" * 43)
+    pw = Playwright()
+    for account in ("AMH Amazon", "SSL Amazon", "AMH Amazon"):
+        nb.connect(pw, nb.choice(account, tmp_path), lambda text: None, running=lambda b: True, env=env)
+    assert [(url, how["headers"]["x-playwright-extension-token"][0]) for url, how in pw.asked] == [
+        ("extension://chrome/Default", "c"), ("extension://msedge/Profile%202", "e"), ("extension://chrome/Default", "c")]
+
+
 def test_a_closed_browser_is_started_outside_the_bot(tmp_path):
     env = laptop(tmp_path, **chosen())
     _, started, _ = connect(tmp_path, env, open_now=False)

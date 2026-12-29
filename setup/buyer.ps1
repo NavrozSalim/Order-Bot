@@ -33,8 +33,12 @@ function Test-SameLaptop {
     $who = Invoke-Step 'buyer_setup.py' 'who'
     if (-not $who.now -or -not $who.new -or $who.now -eq $who.new) { return }
     $answer = Show-Message ("This laptop is the $($who.now) buying laptop. This setup file is for the $($who.new) buying laptop.`n`n" +
-        "Make this one the $($who.new) buying laptop? Then no laptop buys for the stores of the $($who.now) laptop any more.") 'YesNo' 'Warning'
-    if ($answer -ne 'Yes') { throw "Nothing was changed. Run this file on the $($who.new) buying laptop." }
+        "One laptop runs one order bot. To buy for both here, for example one group in Chrome and the other in Edge, click No. " +
+        "Then in the app (Orders, Buying laptops): remove the $($who.new) laptop, and give its stores to the $($who.now) laptop " +
+        "with Change stores. After that, double-click 'US order bot settings' on this desktop: it asks Chrome or Edge for each " +
+        "purchase account.`n`n" +
+        "Yes: make this one the $($who.new) buying laptop. Then no laptop buys for the stores of the $($who.now) laptop any more.") 'YesNo' 'Warning'
+    if ($answer -ne 'Yes') { throw "Nothing was changed. This is still the $($who.now) buying laptop." }
 }
 
 function Test-SharedAccounts($info) {
