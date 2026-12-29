@@ -366,7 +366,9 @@ class Agent:
             if r.status_code >= 400:
                 text = f"Upload refused: {body.get('error') or body.get('detail') or r.status_code}"
             else:
-                code, text = 0, " ".join(filter(None, [body.get("message") or "Orders file uploaded.", note]))
+                code, text = 0, body.get("message") or "Orders file uploaded."
+                if " ".join(note.split())[:1000] not in text:  # the app's answer has the note in it already
+                    text = f"{text} {note}"
         except Exception as e:
             text = str(e) or type(e).__name__
             self.say(f"  fetch failed: {type(e).__name__}: {text}")

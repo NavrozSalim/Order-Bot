@@ -1,5 +1,4 @@
 """Reverb fetch on a fetch laptop: Export -> Orders -> Download Export, with a stand-in page (no Chrome)."""
-import csv
 import json
 
 import pytest
@@ -10,36 +9,25 @@ from core import reverb_portal as rp
 from core.own_chrome import CLOSED, Node, View
 from core.portal import PortalError
 
-HEADER = "Order ID,SKU,Buyer Name,Order Source,Order Status\n"
-TO_SHIP = ("101,A,Pat,reverb,paid", '102,B,"Lee, Sam",reverb,paid')
-ALL_ORDERS = ("103,C,Kim,reverb,shipped", "102,B,changed,reverb,shipped", "104,D,Max,reverb,payment_pending",
-              "101,A,Pat,reverb,paid", "105,E,Ann,reverb,Cancelled", "105,F,Ann,reverb,Cancelled")
+HEADER = "Order ID,SKU,Buyer Name,Order Source\n"
 
 
 class Page:
     """Reverb's orders page in a stand-in Chrome window. ``states``: what each opening of the page shows."""
 
     def __init__(self, states=("open",), shop="wms-music", orders_ticked=True, download="orders.csv", no_export=False,
-                 only_mouse=False, asks=False, closes_after=None, export=(Node("button", " Export "),), filtered=True,
-                 to_ship=TO_SHIP, no_export_to_ship=False, all_states=None):
-        """``filtered``: the file has only what the page shows. ``all_states``: what the page with all orders shows."""
+                 only_mouse=False, asks=False, closes_after=None, export=(Node("button", " Export "),), by_email=False):
         self.states, self.loads, self.shop, self.download = list(states), 0, shop, download
         self.box_open, self.clicks, self.no_export = False, [], no_export
         self.only_mouse, self.asks, self.closes_after = only_mouse, asks, closes_after
         self.radio = {"Orders": orders_ticked, "Payments & Refunds": not orders_ticked}
         self.closed, self.waited, self.front, self.export = False, 0, 0, tuple(export)
-        self.filtered, self.to_ship, self.urls, self.files_at = filtered, to_ship, [], []
-        self.no_export_to_ship, self.all_states = no_export_to_ship, all_states
+        self.urls, self.by_email = [], by_email
 
     state = property(lambda self: self.states[min(max(self.loads, 1), len(self.states)) - 1])
-    all_orders = property(lambda self: self.urls[-1:] == [rp.ORDERS_URL])
 
     def open(self, url):
-        assert url in (rp.TO_SHIP_URL, rp.ORDERS_URL)
-        if self.all_states and url == rp.ORDERS_URL and not self.all_orders:
-            self.states, self.loads = self.all_states, 0
         self.urls.append(url)
-        self.box_open = False
         self.loads += 1
 
     def look(self):
@@ -63,11 +51,11 @@ class Page:
         nodes += [Node("button", "Message Buyer"), Node("text", "Quantity: 1")] * 5
         if self.shop:
             nodes += [Node("link", "My shop", f"https://reverb.com/shop/{self.shop}")] * 2
-        if not (self.no_export or self.no_export_to_ship and not self.all_orders):
+        if not self.no_export:
             nodes += self.export
         if self.box_open:
             nodes += [Node("radio", name, on=on) for name, on in self.radio.items()]
-            nodes.append(Node("button", "Download Export"))
+            nodes.append(Node("button", "Send Export Email" if self.by_email else "Download Export"))
         nodes.append(Node("link", "A buyer", "https://reverb.com/shop/some-buyer"))
         return View("reverb.com/my/selling/orders", "My orders", tuple(nodes))  # as the address bar gives it
 
@@ -89,9 +77,7 @@ class Page:
         if self.download is None:
             return None
         path = dest_dir / self.download
-        rows = ALL_ORDERS if self.all_orders or not self.filtered else self.to_ship
-        path.write_text(HEADER + "\n".join(rows) + "\n")
-        self.files_at.append(path)
+        path.write_text(HEADER)
         assert wanted(path)
         return path
 
@@ -115,25 +101,12 @@ def laptop(tmp_path, monkeypatch):
     return tmp_path
 
 
-def fetch_all(laptop, page):
+def fetch(laptop, page):
     try:
         return rp.fetch_reverb_file(laptop / "work", laptop, chrome=lambda root: page)
     finally:
         assert page.closed  # the bot's window never stays behind
-        assert not (laptop / "work" / "all").exists()
-
-
-def fetch(laptop, page):
-    """The first export alone: the stand-in shop's file has all its orders."""
-    page.filtered = False
-    path, note = fetch_all(laptop, page)
-    assert note == ""
-    return path
-
-
-def orders(path):
-    with open(path, encoding="utf-8-sig", newline="") as fh:
-        return [(row["Order ID"], row["SKU"], row["Buyer Name"], row["Order Status"]) for row in csv.DictReader(fh)]
+        assert set(page.urls) == {"https://reverb.com/my/selling/orders?status=awaiting_shipment"}  # and no other page
 
 
 def test_export_orders_download(laptop):
@@ -144,73 +117,11 @@ def test_export_orders_download(laptop):
     assert rp.saved_shop(laptop) == "wms-music"  # the first fetch remembers the shop, not the buyer's below
 
 
-def test_the_orders_to_ship_come_first(laptop):
-    assert rp.TO_SHIP_URL == "https://reverb.com/my/selling/orders?status=awaiting_shipment"
-    page = Page()
-    fetch(laptop, page)
-    assert page.urls == [rp.TO_SHIP_URL]  # its file had the shipped orders too: nothing to add, one export
-
-
-def test_the_other_orders_are_added_when_the_file_has_only_those_to_ship(laptop):
-    page = Page()
-    path, note = fetch_all(laptop, page)
-    assert page.urls == [rp.TO_SHIP_URL, rp.ORDERS_URL] and note == ""
-    assert page.clicks == ["Export", "Download Export"] * 2
-    assert orders(path) == [  # an order that is in both stays as the page with the orders to ship had it
-        ("101", "A", "Pat", "paid"), ("102", "B", "Lee, Sam", "paid"), ("103", "C", "Kim", "shipped"),
-        ("104", "D", "Max", "payment_pending"), ("105", "E", "Ann", "Cancelled"), ("105", "F", "Ann", "Cancelled")]
-    assert [p.name for p in (laptop / "work").iterdir()] == ["orders.csv"]
-
-
-@pytest.mark.parametrize("empty", [dict(to_ship=()), dict(no_export_to_ship=True)])
-def test_a_shop_with_nothing_to_ship_gets_its_other_orders(laptop, empty):
-    page = Page(**empty)
-    path, note = fetch_all(laptop, page)
-    assert page.urls == [rp.TO_SHIP_URL, rp.ORDERS_URL] and note == ""
-    assert {o[0] for o in orders(path)} == {"101", "102", "103", "104", "105"}
-
-
-@pytest.mark.parametrize("states, why", [(["human check"], "are you human"), (["please wait"], "please wait"),
-                                         (["signed out"], "signed out"), (["loading"], "did not open")])
-def test_the_orders_to_ship_are_sent_when_the_others_cannot_be_read(laptop, states, why):
-    page = Page(all_states=states)
-    path, note = fetch_all(laptop, page)
-    assert [o[0] for o in orders(path)] == ["101", "102"]
-    assert "shipped or not paid were not read this time" in note and why in note
-    assert page.front == 0 and page.waited < 60000  # nobody is asked and nothing is waited for
-
-
-def test_a_second_file_that_does_not_come_or_does_not_fit(laptop, monkeypatch):
-    class NoSecondFile(Page):
-        def take_download(self, before, *rest):
-            return None if self.all_orders else super().take_download(before, *rest)
-    path, note = fetch_all(laptop, NoSecondFile())
-    assert len(orders(path)) == 2 and "could not be exported" in note
-
-    class OtherColumns(Page):
-        def take_download(self, *a):
-            path = super().take_download(*a)
-            if self.all_orders:
-                path.write_text("More," + path.read_text())
-            return path
-    path, note = fetch_all(laptop, OtherColumns())
-    assert len(orders(path)) == 2 and "could not be exported" in note
-
-
-def test_without_the_shops_name_the_other_orders_are_needed(laptop):
-    page = Page(shop="", all_states=["human check"])
-    with pytest.raises(PortalError, match="does not show which shop.*Nothing was fetched"):
-        fetch_all(laptop, page)
-    assert list((laptop / "work").iterdir()) == []  # customer addresses do not stay on the laptop
-    assert len(orders(fetch_all(laptop, Page(shop=""))[0])) == 6
-
-
-def test_wrong_shop_is_seen_on_the_first_page(laptop):
-    rp.save_shop("wms-music", laptop)
-    page = Page(shop="zak-audio")
-    with pytest.raises(PortalError, match="Wrong shop"):
-        fetch_all(laptop, page)
-    assert page.urls == [rp.TO_SHIP_URL] and page.files_at == []
+def test_reverb_that_only_emails_the_file_is_said_and_no_email_is_asked_for(laptop):
+    page = Page(by_email=True)
+    with pytest.raises(PortalError, match="only sends this file by email.*Nothing was fetched"):
+        fetch(laptop, page)
+    assert page.clicks == ["Export"]
 
 
 @pytest.mark.parametrize("export", [
@@ -309,7 +220,7 @@ def test_a_slow_page_is_opened_once_more(laptop):
 
 
 def test_no_export_button_and_no_download(laptop, capsys):
-    with pytest.raises(PortalError, match="Export button was not found.*reverb.com/my/selling/orders"):
+    with pytest.raises(PortalError, match="Export button was not found.*reverb.com/my/selling/orders.*nothing to fetch"):
         fetch(laptop, Page(no_export=True, shop=""))
     out = capsys.readouterr().out
     assert "13 things read on the page. Buttons: Message Buyer\n" in out and "With the word Export: nothing" in out
@@ -460,3 +371,23 @@ def test_a_long_fetch_keeps_telling_the_app_the_laptop_is_on(tmp_path, monkeypat
     job = {"job_id": "1", "marketplace": "reverb", **{f"{k}_url": f"/{k}/" for k in ("status", "progress", "upload", "complete")}}
     assert a.run_fetch(job) == 0
     assert threading.active_count() < 10
+
+
+@pytest.mark.parametrize("answer, says", [("16 new. Two were not read.", "16 new. Two were not read."),
+                                          ("16 new.", "16 new. Two were not read."),
+                                          (None, "Orders file uploaded. Two were not read.")])
+def test_a_note_is_shown_once(tmp_path, answer, says):
+    class App(Http):
+        def post(self, url, **k):
+            return type("R", (), {"status_code": 200, "raise_for_status": lambda s: None,
+                                  "json": lambda s: {"message": answer}})()
+
+    def fetcher(marketplace, work, root):
+        path = work / "orders.csv"
+        path.write_text("x")
+        return path, "Two were not read."
+    a = fetch_agent(tmp_path, App())
+    a.fetcher, said = fetcher, []
+    a.say = said.append
+    job = {"job_id": "1", "marketplace": "etsy", **{f"{k}_url": f"/{k}/" for k in ("status", "progress", "upload", "complete")}}
+    assert a.run_fetch(job) == 0 and said == [f"  OK: {says}"]
