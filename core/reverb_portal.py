@@ -1,6 +1,9 @@
 """Fetch on a fetch laptop: download the shop's orders file from Reverb, as a person does it.
 
-Orders page (https://reverb.com/my/selling/orders) -> Export -> Orders -> Download Export.
+Orders that wait for shipment (https://reverb.com/my/selling/orders?status=awaiting_shipment) -> Export -> Orders ->
+Download Export. The web app also takes the orders of the last days that are shipped or not paid. When the file has only
+the waiting orders, the bot exports the page with all orders too and adds the others from it. This second step is extra:
+when it does not work, the waiting orders are still sent.
 
 It works in the laptop's normal Chrome (``own_chrome.py``), in the profile that is signed in to the shop. This code
 never types a password and never solves a captcha: on a sign-in page or a "are you human" page it beeps, tells the web
@@ -10,6 +13,7 @@ minutes first.
 import csv
 import json
 import re
+import shutil
 import time
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -20,6 +24,7 @@ from .own_chrome import FEW, OwnChrome
 from .portal import PortalError
 
 ORDERS_URL = "https://reverb.com/my/selling/orders"
+TO_SHIP_URL = f"{ORDERS_URL}?status=awaiting_shipment"
 SIGN_IN_PARTS = ("/signin", "/sign_in", "/sign-in", "/login", "/signup")
 READY_SECONDS = 45          # the orders page builds itself after loading
 DOWNLOAD_SECONDS = 180      # Reverb prepares the file after the click
@@ -35,6 +40,7 @@ BUTTONS = ("button", "link", "menuitem", "text", "other")
 # Where Reverb goes after a sign-in: its home page or the seller's pages. Not a page in the middle of signing in.
 SIGNED_IN_PATH = re.compile(r"^(/[a-z]{2}(-[a-z]{2})?)?(/my(/.*)?)?/?$", re.I)
 SHOP_PATH = re.compile(r"^(?:/[a-z]{2}(?:-[a-z]{2})?)?/shop/([^/]+)/?$", re.I)
+DONE_STATUSES = ("shipped", "picked up", "received", "cancel")  # an order with one of these does not wait for shipment
 FILE_COLUMNS = {"order id", "sku", "buyer name", "order source"}  # what the web app knows a Reverb orders file by
 
 
@@ -139,20 +145,25 @@ def no_export(view):
             f"The page shown was {view.url.split('?')[0] or 'empty'}.")
 
 
-def open_orders_page(page):
-    """Open the orders page and return (its Export button, the page). Waits for the person when Reverb asks for one."""
+def open_orders_page(page, url=TO_SHIP_URL):
+    """Open the orders that wait for shipment and return (the Export button, the page, its address). Waits for the person
+    when Reverb asks for one. A page without Export, as a shop with nothing to ship can have: the page with all orders."""
     waited = asked = reloads = 0
-    page.open(ORDERS_URL)
+    page.open(url)
     while True:
         button, view = _wait_for(page, export_button, READY_SECONDS)
         state = page_state(view)
         if button is not None and state == "open":
-            return button, view
+            return button, view, url
         if state in ("open", "loading"):
-            if reloads:
+            if url != ORDERS_URL and len(view.nodes) >= FEW:
+                print("[reverb] no Export button on the page with the orders to ship; the bot opens all orders", flush=True)
+                url = ORDERS_URL
+            elif reloads:
                 show_buttons(view)
                 raise PortalError(no_export(view))
-            reloads += 1
+            else:
+                reloads += 1
         elif state == "please wait" and waited < PLEASE_WAIT_TRIES:
             waited += 1
             notify(f"Reverb says 'please wait'. The bot tries again by itself in {PLEASE_WAIT_SECONDS // 60} minutes")
@@ -164,7 +175,7 @@ def open_orders_page(page):
             if asked > 3 or not wait_for_human(page, problem, lambda: not past_the_problem(page.look())):
                 raise PortalError(f"{problem}. Nothing was fetched. Finish it in Chrome on the laptop (the desktop icon "
                                   "'Reverb sign-in' opens the right page), then click Fetch again.")
-        page.open(ORDERS_URL)
+        page.open(url)
 
 
 def choose_orders(page, view):
@@ -255,7 +266,8 @@ def save_shop(shop, root=ROOT):
 
 def check_shop(view, root=ROOT):
     """Stop when another shop is signed in than the one this laptop was set up with. The web app also checks the
-    file's order numbers against the owner's other stores, for a page that does not show the shop."""
+    file's order numbers against the owner's other stores, for a page that does not show the shop. Returns whether the
+    page showed the shop."""
     shop, known = read_shop(view), saved_shop(root)
     if not shop:
         print("[reverb] the page does not show the shop's name; the app checks the order numbers instead", flush=True)
@@ -265,18 +277,89 @@ def check_shop(view, root=ROOT):
     elif shop != known:
         raise PortalError(f"Wrong shop: Chrome is signed in to '{shop}' on Reverb, this laptop is set up for "
                           f"'{known}'. Nothing was fetched. Sign in to the right shop, or run the setup file again.")
+    return bool(shop)
+
+
+def read_orders(path):
+    """(the header, the rows) of Reverb's orders file."""
+    with open(path, encoding="utf-8-sig", newline="") as fh:
+        rows = [row for row in csv.reader(fh) if any(row)]
+    return rows[0], rows[1:]
+
+
+def column(header, name):
+    return [h.strip().lower() for h in header].index(name)
+
+
+def only_to_ship(path):
+    """True when no order in the file is shipped or canceled: Reverb gave only what the page showed. False when the file
+    has the shop's other orders too, then there is nothing left to add."""
+    header, rows = read_orders(path)
+    at = column(header, "order status")
+    return not any(" ".join(row[at].lower().replace("_", " ").split()).startswith(DONE_STATUSES)
+                   for row in rows if len(row) > at)
+
+
+def add_rows(path, more):
+    """Put the orders of ``more`` that are not in ``path`` yet at its end. Returns how many orders."""
+    (header, rows), (other, others) = read_orders(path), read_orders(more)
+    if header != other:
+        raise ValueError("the two files have different columns")
+    at = column(header, "order id")
+    known = {row[at] for row in rows}
+    new = [row for row in others if row[at] not in known]
+    if new:
+        both = Path(more).with_name("both.csv")
+        with open(both, "w", encoding="utf-8-sig", newline="") as fh:
+            csv.writer(fh).writerows([header, *rows, *new])
+        both.replace(path)  # only a complete file takes the place of the first one
+    return len({row[at] for row in new})
+
+
+def add_other_orders(page, path, dest_dir, shop_seen):
+    """Add the shop's other orders to the file with the waiting ones. Returns a note for the web app. It never waits for a
+    person, and what goes wrong is only a note: the waiting orders are in the file already. Except when the page did not
+    show the shop: then only the numbers of its older orders tell the web app whose orders these are."""
+    more_dir, why = Path(dest_dir) / "all", ""
+    try:
+        if not only_to_ship(path):
+            return ""
+        page.open(ORDERS_URL)
+        export, view = _wait_for(page, export_button, READY_SECONDS)
+        state = page_state(view)
+        if state in PROBLEMS:
+            why = PROBLEMS[state]
+        elif export is None:
+            why = "the page with all orders did not open"
+        else:
+            more_dir.mkdir(exist_ok=True)
+            added = add_rows(path, download_export(page, export, more_dir))
+            print(f"[reverb] {added} other orders added from the page with all orders", flush=True)
+            return ""
+    except Exception as e:
+        print(f"[reverb] page with all orders not read: {type(e).__name__}: {e}", flush=True)
+        why = "the page with all orders could not be exported"
+    finally:
+        shutil.rmtree(more_dir, ignore_errors=True)  # customer addresses never stay
+    if not shop_seen:
+        Path(path).unlink(missing_ok=True)
+        raise PortalError(f"Reverb does not show which shop is signed in, and {why}, so the app cannot check whose orders "
+                          "these are. Nothing was fetched. Click Fetch again.")
+    return f"Reverb orders of the last 2 days that are shipped or not paid were not read this time: {why}."
 
 
 def fetch_reverb_file(dest_dir, root=ROOT, chrome=reverb_chrome):
-    """Open Reverb in the laptop's normal Chrome and download the orders file. Returns the file's path."""
+    """Open Reverb in the laptop's normal Chrome and download the orders file: the orders that wait for shipment, and the
+    others. Returns (the file's path, a note)."""
     dest_dir = Path(dest_dir)
     dest_dir.mkdir(parents=True, exist_ok=True)
     started = time.monotonic()
     page = chrome(root)
     try:
-        export, view = open_orders_page(page)
-        check_shop(view, root)
+        export, view, url = open_orders_page(page)
+        shop_seen = check_shop(view, root)
         path = download_export(page, export, dest_dir)
+        note = add_other_orders(page, path, dest_dir, shop_seen) if url == TO_SHIP_URL else ""
     except PortalError:
         raise
     except Exception as e:
@@ -287,4 +370,4 @@ def fetch_reverb_file(dest_dir, root=ROOT, chrome=reverb_chrome):
         except Exception:
             pass
     print(f"[reverb] orders file downloaded in {int(time.monotonic() - started)} s", flush=True)
-    return path
+    return path, note

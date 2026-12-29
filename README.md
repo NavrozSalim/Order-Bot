@@ -252,16 +252,18 @@ laptop awake and unlocked) and **<account> Reverb sign-in** (opens Reverb in tha
   (`core/softether.py`, `laptop_ip.py`). On another IP nothing is opened and the Orders page says why. Before it changes
   the IP it waits until a person has closed all Chrome windows, for at most `human_wait_minutes`, because an open shop
   would see the change. It never closes Chrome itself.
-- **What Fetch does:** `reverb.com/my/selling/orders`, Export, Orders, Download Export, then it sends the file to the
-  app (`core/reverb_portal.py`). It runs only when someone clicks Fetch.
+- **What Fetch does:** `reverb.com/my/selling/orders?status=awaiting_shipment`, Export, Orders, Download Export. When
+  that file has only the orders that wait for shipment, the bot exports `reverb.com/my/selling/orders` too and adds the
+  orders that are missing, then it sends one file to the app (`core/reverb_portal.py`). When the second export does not
+  work, the waiting orders are sent anyway and the Orders page says so. It runs only when someone clicks Fetch.
 - **Etsy:** Etsy gives no orders file, so the extension in `etsy-extension` reads `etsy.com/your/orders/sold`, opens the
   orders that lack details one after the other, and saves the open ones as a CSV. The bot presses its button and reads
   the line next to it (`core/etsy_portal.py`). An order without a full address, SKU or price is left out, and the
   Orders page names it. After a change to the extension's files, click its reload arrow on chrome://extensions once:
   Chrome keeps the version it has loaded, also when its windows are closed and it runs on in the background.
 - **Orders that are not open:** the bot then opens Etsy's Completed tab and presses the same button there: it saves the
-  shipped and canceled orders placed in the last 2 days, in the same file. Reverb's file has every order already. The app
-  adds the ones it does not have: shipped orders of the last 2 days, and of today and yesterday every order whatever its
+  shipped and canceled orders placed in the last 2 days, in the same file. On Reverb they come from the page with all
+  orders. The app adds the ones it does not have: shipped orders of the last 2 days, and of today and yesterday every order whatever its
   status. It never buys them by itself. When the Completed tab cannot be read, the open orders are sent anyway and the
   Orders page says so.
 - **Which Chrome:** the laptop's normal Chrome, in a new window that the bot closes again (`core/own_chrome.py`). It
