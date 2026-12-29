@@ -291,9 +291,10 @@ up by hand (`run_agent.bat`) work as before.
 3. Type the last 4 digits of the card of each store, and the names on your own saved Amazon and eBay addresses.
 4. Pick the SoftEther connection (IP) of this laptop, or "No VPN: this laptop's own internet". Add the connection in
    SoftEther VPN Client before the setup.
-5. Sign in to each purchase account in the Chrome window that opens. It closes by itself. It is the bot's own Chrome and
-   opens empty: Chrome lets no program drive the profiles of the normal Chrome (or Edge), and a copy opens signed out.
-   Setup offers to open it again when it was closed too early.
+5. For each purchase account, say where it is signed in on this laptop: **Chrome**, **Edge**, or nowhere yet. With Chrome
+   or Edge, pick the profile, add Microsoft's Playwright Extension to it and copy its key into the setup window (both
+   once per profile). With "nowhere yet" the bot's own Chrome opens empty: sign in there once. Setup then looks whether
+   the account is signed in, and offers to open it again or to choose another profile when it is not.
 
 - **IP:** the bot checks it before every order and connects it again when it is off. On another IP it buys nothing and
   the order says so. Setup warns when a fetch bot or listing bot is on the same laptop: they would change the IP under
@@ -302,7 +303,7 @@ up by hand (`run_agent.bat`) work as before.
   icons: **US order bot** (also starts with Windows) and **US order bot settings** (cards, IP and sign-in again, also
   after the laptop was given another store in the app).
 - `agent.json` gets `"buy_laptop": true`. With it: a store without a card in `store_cards` buys nothing, every purchase
-  account has its own Chrome profile made from its name in the app (rename the account there: sign in again), only one
+  account has its own Chrome profile made from its name in the app (rename the account there: choose and sign in again), only one
   such bot runs, and the bot updates itself from `main` when it has no order in work.
 - **Addresses (Amazon US and eBay US, every US laptop):** the bot types each customer over an address it saved for an
   earlier customer (Edit), so the purchase account does not get a new address for every order. It remembers the
@@ -312,6 +313,14 @@ up by hand (`run_agent.bat`) work as before.
   Before saving, nothing of the earlier customer may be left in the form, and the order page must show the customer's
   address. With names in `keep_addresses`, Amazon and eBay US also take the first address without such a name when none
   of the bot's own is in the list. Code: `vendors/typed_addresses.py`, `edit_typed_address` in the two US shops.
+- **A purchase account in a normal Chrome or Edge profile** (`core/normal_browser.py`): the bot opens its own tab in that
+  profile through the [Playwright Extension](https://playwright.dev/python/docs/api/class-browsertype#browser-type-connect-over-cdp)
+  (`extension://msedge/Profile 2`, needs Playwright 1.66.1, which setup installs only for this) and closes it after the
+  order. It copies no cookies and leaves the other tabs alone. The browser shows a bar that it is being controlled; Cancel
+  there stops the order. The key gives access to everything that is signed in in that profile, so use a profile that is
+  only for buying. It is only in `agent.json` on the laptop (`browser_keys`; the choice is in `account_browsers`, by the
+  account's name in the app). "Rotate token" on the extension's page makes it invalid. When the profile, the extension
+  or the key is gone, nothing is bought and the order says so: run **US order bot settings** again.
 - Setup stops when a purchase account of this laptop is also the one of another buying laptop, unless the person says it
   really is the same login: the stores were not given their own account in the app.
 - Two laptops never share a store. The setup file of another buying laptop is noticed: setup asks before it changes which

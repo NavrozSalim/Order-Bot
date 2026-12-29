@@ -236,6 +236,7 @@ def launch_args(account):
 class BrowserSession:
     """Context manager around one Chrome profile.
 
+    * A purchase account that is signed in in the laptop's normal Chrome or Edge is used there (normal_browser.py).
     * A Chrome already open on the account's debug port is attached to and left open afterwards.
     * Otherwise the bot starts Chrome on the profile folder itself (Playwright persistent profile) and closes
       it at the end. This avoids attaching over the DevTools port, which newer Chrome versions reject for
@@ -247,12 +248,22 @@ class BrowserSession:
         self._pw = None
         self._owns = False
         self.context = None
+        self.window = "Chrome"  # what a person sees it is: Chrome or Edge
+        self.own_profile = False    # True: a tab in a person's own profile
 
     def __enter__(self):
         from playwright.sync_api import sync_playwright
+
+        from . import normal_browser
         a = self.account
         self._pw = sync_playwright().start()
         try:
+            own = normal_browser.choice(a.name)
+            if own:
+                self.window = normal_browser.BROWSERS[own["browser"]][0]
+                self.context = normal_browser.connect(self._pw, own).contexts[0]
+                self.own_profile = True
+                return self
             port = 0 if not a.debug_port else next((p for p in (a.debug_port, profile_port(a)) if _port_up(p)), 0)
             if port:
                 try:

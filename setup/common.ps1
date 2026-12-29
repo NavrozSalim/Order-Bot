@@ -128,11 +128,14 @@ function Select-One($text, $names, $chosen, $button) {
     } finally { $form.Dispose() }
 }
 
+$shopBrowsers = @('chrome')   # buyer.ps1 adds Edge
+
 function Wait-ChromeClosed($why) {
     # A shop that is open would see the IP change. A person closes Chrome, never this script.
-    while (@(Get-Process -Name chrome -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 }).Count) {
-        $answer = Show-Message "$why`n`nClose all Chrome windows on this laptop, then click Retry." 'RetryCancel' 'Warning'
-        if ($answer -ne 'Retry') { throw 'Stopped: Chrome is still open, so the IP was not changed.' }
+    $names = if ($shopBrowsers -contains 'msedge') { 'Chrome and Edge' } else { 'Chrome' }
+    while (@(Get-Process -Name $shopBrowsers -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 }).Count) {
+        $answer = Show-Message "$why`n`nClose all $names windows on this laptop, then click Retry." 'RetryCancel' 'Warning'
+        if ($answer -ne 'Retry') { throw "Stopped: $names is still open, so the IP was not changed." }
     }
 }
 

@@ -192,7 +192,7 @@ def test_chrome_that_does_not_start_is_told(tmp_path):
     def broken(account):
         raise BrowserStartError("could not start Chrome")
     code, said = sign_in(tmp_path, {}, session_cls=broken)
-    assert code == bs.NOT_SIGNED_IN and said.count("could not start Chrome") == 2
+    assert code == bs.NOT_CONNECTED and said.count("could not start Chrome") == 2
 
 
 def test_no_purchase_account_yet(tmp_path):

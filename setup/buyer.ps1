@@ -5,6 +5,7 @@
 $title = 'US buying laptop setup'
 $steps = 8
 . (Join-Path $PSScriptRoot 'common.ps1')
+$shopBrowsers = 'chrome', 'msedge'   # a purchase account can be signed in in either
 
 function Wait-OtherBot {
     # The order bot set up by hand on this laptop (run_agent.bat) would take the same orders. A person closes it.
@@ -48,23 +49,147 @@ function Test-SharedAccounts($info) {
     if ($answer -ne 'Yes') { throw 'Stopped: give the stores of this laptop their own purchase account in the app first.' }
 }
 
-function Set-SignIn($info) {
-    # Returns the exit code of the sign-in step. A closed Chrome can be opened again from here.
-    $list = (@($info.accounts) | ForEach-Object { "-  $($_.shop): $($_.name)$(if ($_.email) { " ($($_.email))" })" }) -join "`n"
-    [void](Show-Message ("The bot's own Chrome now opens for each purchase account, one after the other:`n`n$list`n`n" +
-        "It opens empty and there is no profile to choose: Chrome does not let a bot use the profiles of your normal " +
-        "Chrome or Edge. Sign in to the shop there, once. The bot stays signed in after that.`n`n" +
-        "Do not close the window. It closes by itself when you are signed in."))
-    while ($true) {
-        # -u: its messages show at once. Python keeps them until the end when they go through a pipe.
-        & $python -u buyer_setup.py sign-in | Out-Host
-        $result = $LASTEXITCODE
-        if ($result -eq 0) { return 0 }
-        $answer = Show-Message ("Not every purchase account is signed in yet. The black window says which one.`n`n" +
-            "Retry: open the bot's Chrome again.`n" +
-            "Cancel: do it later with 'US order bot settings' on the desktop. Nothing is bought with that account until then.") 'RetryCancel' 'Warning'
-        if ($answer -ne 'Retry') { return $result }
+function Open-InProfile($browser, $folder, $address) {
+    Start-Process -FilePath $browser.exe -ArgumentList "--profile-directory=`"$folder`"", '--new-window', $address
+}
+
+function New-KeyForm($browser) {
+    # Tag: the box and what a check of this window needs.
+    $form = New-Object System.Windows.Forms.Form -Property @{
+        Text = $title; ClientSize = '560,330'; StartPosition = 'Manual'; Location = '20,20'; TopMost = $true
+        FormBorderStyle = 'FixedDialog'; MaximizeBox = $false; MinimizeBox = $false
+        Font = (New-Object System.Drawing.Font 'Segoe UI', 10)
     }
+    $label = New-Object System.Windows.Forms.Label -Property @{
+        Location = '16,12'; Size = '528,190'; UseMnemonic = $false
+        Text = "Now copy the key of the extension. This is needed once for this profile.`n`n" +
+            "1.  A page with the title 'Token' opened in $($browser.label). If you do not see it, click the puzzle icon at the top " +
+            "right there, then 'Playwright Extension'.`n" +
+            "2.  Click the small copy button next to PLAYWRIGHT_MCP_EXTENSION_TOKEN.`n" +
+            "3.  Click in the box below and press Ctrl+V.`n`n" +
+            "The key stays on this laptop. Do not send it to anybody: it opens this profile to a program on this laptop."
+    }
+    $box = New-Object System.Windows.Forms.TextBox -Property @{ Location = '16,214'; Size = '528,26' }
+    $wrong = New-Object System.Windows.Forms.Label -Property @{ Location = '16,246'; Size = '528,22'; ForeColor = 'Firebrick' }
+    $ok = New-Object System.Windows.Forms.Button -Property @{ Text = 'Use this key'; Location = '394,280'; Size = '150,34' }
+    $ok.Add_Click({
+        if ($box.Text.Trim() -match '^(PLAYWRIGHT_MCP_EXTENSION_TOKEN=)?[A-Za-z0-9_-]{20,200}$') { $form.DialogResult = 'OK' }
+        else { $wrong.Text = 'This is not the key. Click the copy button on the page, then paste it here.' }
+    }.GetNewClosure())
+    $form.Controls.AddRange(@($label, $box, $wrong, $ok))
+    $form.AcceptButton = $ok
+    $form.Tag = @{ Box = $box; Ok = $ok; Wrong = $wrong }
+    return $form
+}
+
+function Read-ExtensionKey($browser, $folder) {
+    # The extension shows its key to the person, who copies it here. Returns '' when the window was closed.
+    Open-InProfile $browser $folder $browser.key_page
+    $form = New-KeyForm $browser
+    try { if ($form.ShowDialog() -eq 'OK') { return $form.Tag.Box.Text.Trim() }; return '' } finally { $form.Dispose() }
+}
+
+function Get-Browsers {
+    # PowerShell 5.1: an array from ConvertFrom-Json is unrolled with ForEach-Object.
+    return @((Invoke-Step 'buyer_setup.py' 'browsers').rows | ForEach-Object { $_ })
+}
+
+function Add-Extension($browser, $folder) {
+    # Only a person can add an extension. $false: not added.
+    while ($true) {
+        $there = Get-Browsers | Where-Object { $_.browser -eq $browser.browser } | ForEach-Object { $_.profiles } |
+            Where-Object { $_.folder -eq $folder -and $_.extension }
+        if ($there) { return $true }
+        Open-InProfile $browser $folder $browser.store_page
+        $other = if ($browser.browser -eq 'msedge') { "If Edge asks, click 'Allow extensions from other stores' at the top first.`n" }
+        $answer = Show-Message ("Add Microsoft's 'Playwright Extension' to this $($browser.label) profile. This is needed once. With it, " +
+            "$($browser.label) lets the bot work in this profile.`n`n" +
+            "Its page in the Chrome Web Store opens now in that profile.`n$other" +
+            "Click the blue button (Add to Chrome, or Get), then 'Add extension'.`n`n" +
+            "When it is added, wait a few seconds and click Retry here.") 'RetryCancel'
+        if ($answer -ne 'Retry') { return $false }
+    }
+}
+
+function Select-Place($a, $newKey) {
+    # Asks where a purchase account is signed in and keeps the answer. $false: a window was closed.
+    $who = "$($a.shop) purchase account $($a.name)$(if ($a.email) { " ($($a.email))" })"
+    while ($true) {
+        $found = Get-Browsers
+        $names = @($found | ForEach-Object { "$($_.label), in one of its profiles on this laptop" })
+        $names += "Nowhere yet: I sign in once in the bot's own Chrome"
+        $chosen = -1
+        if ($a.asked) { $chosen = $found.Count }
+        for ($i = 0; $i -lt $found.Count; $i++) { if ($a.browser -and $found[$i].browser -eq $a.browser) { $chosen = $i } }
+        $pick = Select-One "Where is the $who signed in on this laptop?" $names $chosen 'Next'
+        if ($pick -lt 0) { return $false }
+        $env:SPH_BUY_ACCOUNT = $a.name
+        $env:SPH_BROWSER = $env:SPH_PROFILE = $env:SPH_KEY = ''
+        if ($pick -lt $found.Count) {
+            $browser = $found[$pick]
+            $profiles = @($browser.profiles | ForEach-Object { $_ })
+            if ($profiles.Count -eq 0) {
+                [void](Show-Message "$($browser.label) has no profile on this laptop yet." 'OK' 'Warning')
+                continue
+            }
+            $names = @($profiles | ForEach-Object { "$($_.name)$(if ($_.email) { "   ($($_.email))" })   [$($_.folder)]" })
+            $chosen = -1
+            for ($i = 0; $i -lt $profiles.Count; $i++) {
+                if ($browser.browser -eq $a.browser -and $profiles[$i].folder -eq $a.profile) { $chosen = $i }
+            }
+            $pick = Select-One ("Which $($browser.label) profile is signed in to the ${who}?`n" +
+                "The bot gets into everything that is signed in there, so best use a profile that is only for buying.") $names $chosen 'Use this profile'
+            if ($pick -lt 0) { continue }
+            $folder = $profiles[$pick].folder
+            if (-not (Add-Extension $browser $folder)) { continue }
+            if ($newKey -or -not $profiles[$pick].key) {
+                $env:SPH_KEY = Read-ExtensionKey $browser $folder
+                if (-not $env:SPH_KEY) { continue }
+            }
+            $env:SPH_BROWSER = $browser.browser
+            $env:SPH_PROFILE = $folder
+            Install-NewPlaywright
+        }
+        try { Invoke-Step 'buyer_setup.py' 'use-browser' } finally { $env:SPH_KEY = '' }
+        $a.asked = $true; $a.browser = $env:SPH_BROWSER; $a.profile = $env:SPH_PROFILE
+        return $true
+    }
+}
+
+function Install-NewPlaywright {
+    # The first version that works in a signed-in profile. Laptops that use the bot's own Chrome keep the one they have.
+    & $python -m pip install --disable-pip-version-check --no-warn-script-location -q 'playwright>=1.66.1' | Out-Host
+    if ($LASTEXITCODE -ne 0) { throw 'The library for the profile could not be installed. Check the internet connection.' }
+}
+
+function Set-SignIn($info) {
+    # Every purchase account: where it is signed in, then a look whether it really is. 0: all are.
+    $left = 0
+    foreach ($a in @($info.accounts)) {
+        $ask = $true
+        $newKey = $false
+        while ($true) {
+            if ($ask -and -not (Select-Place $a $newKey)) { $left++; break }
+            $window = if ($a.browser -eq 'msedge') { 'Edge' } else { 'Chrome' }
+            Write-Host "  $($a.shop) opens in $window now. Sign in there when it asks. Its window or tab closes by itself: do not close it."
+            $env:SPH_BUY_ACCOUNT = $a.name
+            # -u: its messages show at once. Python keeps them until the end when they go through a pipe.
+            & $python -u buyer_setup.py sign-in | Out-Host
+            $result = $LASTEXITCODE
+            if ($result -eq 0) { break }
+            $answer = Show-Message ("The purchase account $($a.name) is not signed in yet. The black window says why.`n`n" +
+                "Yes: open it again.`n" +
+                "No: choose another browser or profile, or copy the key again.`n" +
+                "Cancel: do it later with 'US order bot settings' on the desktop. Nothing is bought with this account until then.") 'YesNoCancel' 'Warning'
+            if ($answer -eq 'Cancel') { $left++; break }
+            $ask = $answer -eq 'No'
+            $newKey = $ask -and $result -eq 4
+        }
+    }
+    $env:SPH_BUY_ACCOUNT = ''
+    if (@($info.accounts).Count -eq 0) { & $python -u buyer_setup.py sign-in | Out-Host; return $LASTEXITCODE }
+    if ($left) { return 3 }
+    return 0
 }
 
 function New-SettingsForm($info) {
@@ -184,7 +309,11 @@ try {
     Write-Step 8 'Start the bot'
     Start-Process -FilePath $start -WorkingDirectory $root
     if ($result -eq 0) {
-        [void](Show-Message ("This laptop is ready to buy US orders.`n`n" +
+        $care = if (@($info.accounts | Where-Object { $_.browser }).Count) {
+            "The bot opens its own tab in the profile you chose. The browser shows a bar at the top that it is being controlled: " +
+            "do not click Cancel there, and do not cover or close that window while an order is in work.`n`n"
+        }
+        [void](Show-Message ("This laptop is ready to buy US orders.`n`n$care" +
             "The bot starts by itself with Windows. Keep its window open, and do not let the laptop sleep or lock.`n`n" +
             "It buys the orders you process in the app, and those of the scheduled ordering times you set there. " +
             "Process one order first and check it in the purchase account."))
