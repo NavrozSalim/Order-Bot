@@ -15,6 +15,7 @@ from .browser import ROOT, BrowserSession, find_account, load_accounts
 from .errors import BrowserStartError, DuplicateOrderError, PreflightError
 from .mapping import REGIONS, load_mapping, sku_key
 from .order_files import load_orders
+from vendors.product_id import RIGHT
 
 log = logging.getLogger("orderbot")
 
@@ -237,11 +238,20 @@ def _postcode_step(at, vendor, page, line):
     vendor.set_delivery_postcode(page, line)
 
 
+def _product_step(at, vendor, page, entry):
+    """The page that opened must be the ordered product (Amazon US: its ASIN, eBay US: its item number)."""
+    if not vendor.checks_product_id:
+        return RIGHT
+    at(f"check the {vendor.ID_NAME} on the page")
+    return vendor.check_product(page, entry.url, entry.vendor_sku)
+
+
 def _read_product(line, mapping, vendor, lazy):
     """Open the product in the purchase account's Chrome and report the price and stock it shows.
 
-    Same page steps as a purchase up to "read price" (customer's postcode where it is set, variant, stock, price); nothing
-    is added to the cart. The web app decides the order from this when its own scraper was refused."""
+    Same page steps as a purchase up to "read price" (the product's ID, customer's postcode where it is set, variant,
+    stock, price); nothing is added to the cart. The web app decides the order from this when its own scraper was
+    refused, so the price of another product is never reported."""
     entry = mapping.get(sku_key(line.sku))
     if entry is None:
         return _result(line, R.UNMAPPED)
@@ -252,6 +262,9 @@ def _read_product(line, mapping, vendor, lazy):
     try:
         at("open product", entry.url)
         vendor.open_product(page, entry.url)
+        problem = _product_step(at, vendor, page, entry).problem
+        if problem:
+            return _result(line, R.FAILED, entry, error=f"{problem}; its price was not used")
         _postcode_step(at, vendor, page, line)
         at("select variant", entry.vendor_sku or "-")
         vendor.select_variant(page, entry.vendor_sku)
@@ -312,17 +325,26 @@ def _precheck(line, mapping, account, vendor, store):
 
 
 def _check_and_add(at, line, entry, vendor, session, page, shot_base):
-    """Product page: customer's postcode where it is set, variant, stock, price, SKU, quantity, then Add to cart.
+    """Product page: the product's ID, customer's postcode where it is set, variant, stock, price, SKU, quantity,
+    then Add to cart.
 
     Returns (stock, result): result is None when the item was added, else why it was not."""
     at("open product", entry.url)
     vendor.open_product(page, entry.url)
+    product = _product_step(at, vendor, page, entry)
+    if product.wrong:
+        return "", _result(line, R.FAILED, entry, error=f"{product.problem}; not bought",
+                           shot=session.screenshot(page, f"{shot_base}_wrong_product.png"))
     _postcode_step(at, vendor, page, line)
     at("select variant", entry.vendor_sku or "-")
     vendor.select_variant(page, entry.vendor_sku)
     at("read stock")
     stock = vendor.read_stock(page)
     log.info("      stock: %s", stock)
+    # A page without the ID is never bought from; when it says out of stock, that is the reason given.
+    if product.problem and (stock is None or stock >= line.buy_qty):
+        return "", _result(line, R.FAILED, entry, error=f"{product.problem}; not bought",
+                           shot=session.screenshot(page, f"{shot_base}_product_not_sure.png"))
     if stock is None:
         return "", _result(line, R.STOCK_UNKNOWN, entry, "", error="page shows no stock number",
                            shot=session.screenshot(page, f"{shot_base}_stock_unknown.png"))

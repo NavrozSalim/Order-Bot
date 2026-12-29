@@ -12,7 +12,7 @@ from core.stock import IN_STOCK_NO_NUMBER, parse_stock
 from .base import (goto, click_loc, scroll_to, type_into, Vendor, VendorError, body_text, choose_state, click_optional,
                    click_required, fill_field, card_shown, listed_cards,
                    address_keys, find_required, first_visible, page_buttons, settle, wait_visible)
-from . import typed_addresses
+from . import product_id, typed_addresses
 
 log = logging.getLogger("orderbot")
 
@@ -25,6 +25,9 @@ class Amazon(Vendor):
     # the account's location for every order. Checkout has the customer's address and stops an order Amazon cannot
     # deliver, delivers too late or charges too much for.
     sets_postcode = False
+    # The page must show the ASIN of the order's product link (product_id.py).
+    checks_product_id = True
+    SHOP, ID_NAME, ID_JS = "Amazon", "ASIN", product_id.AMAZON_ID_JS
     # The next customer is typed over an address the bot typed for an earlier one (typed_addresses.py).
     reuses_typed = True
     _no_address_list = False
@@ -765,6 +768,20 @@ class Amazon(Vendor):
         if not hasattr(self, "cart_titles"):
             self.cart_titles = {}
         self.cart_titles[url] = self._title
+
+    @staticmethod
+    def link_id(url):
+        return asin_of(url)
+
+    @staticmethod
+    def own_id(text):
+        text = (text or "").strip().upper()
+        return text if re.fullmatch(r"B[0-9A-Z]{9}", text) else ""
+
+    def open_product_again(self, page, url, wanted_id):
+        """With th and psc in the link Amazon opens exactly this ASIN's colour and size, not the listing's first one."""
+        self.open_product(page, f"{self.base}/dp/{wanted_id}?th=1&psc=1")
+        self.cart_titles[url] = self._title   # the title of the ordered product, for "Returns & orders"
 
     def read_order_number(self, page):
         """The order number on the confirmation page, else from "Returns & orders": the newest order whose

@@ -1,8 +1,9 @@
 """eBay US: the same checkout as eBay AU (vendors.ebay_au), on ebay.com.
 
-1. Product page: stock, price and quantity as for every vendor, then **Buy It Now** (eBay's postage calculator
-   is AU-only here; eBay refuses an address it does not ship to at checkout). When eBay offers a protection plan
-   ("Additional service"), **No, thanks** is chosen and then **Proceed**: a plan is never bought.
+1. Product page: the item number must be the one in the order's product link (``product_id``), then stock, price and
+   quantity as for every vendor, then **Buy It Now** (eBay's postage calculator is AU-only here; eBay refuses an address
+   it does not ship to at checkout). When eBay offers a protection plan ("Additional service"), **No, thanks** is chosen
+   and then **Proceed**: a plan is never bought.
 2. Checkout, "Ship to": **Change** -> **Edit** of an address the bot saved for an earlier customer, so the account
    does not get a new address for every order (``edit_typed_address``; none there yet: **Add a new address**) -> the
    customer's name, street, city, state, ZIP code; the phone box gets the customer's ZIP code (never their phone
@@ -25,8 +26,9 @@ import re
 from core.address import split_name, state_code
 from core.attention import wait_for_human
 from core.browser import ROOT
+from core.ebay_rates import item_id
 
-from . import typed_addresses
+from . import product_id, typed_addresses
 from .amazon import edit_addresses, keep_addresses
 from .base import (ChallengeError, VendorError, body_text, click_loc, click_optional, find_required, first_visible,
                    page_buttons, settle)
@@ -199,7 +201,19 @@ class EbayUS(EbayAU):
     region = "us"
     SITE = "ebay.com"
     COUNTRY_WORD = "states"  # "United States" once per address
+    # The page must show the item number of the order's product link (product_id.py).
+    checks_product_id = True
+    SHOP, ID_NAME, ID_JS = "eBay", "item number", product_id.EBAY_ID_JS
     KEEP_PROVIDED = True     # eBay's address check: "You provided" (the customer's address), never "We recommend"
+
+    @staticmethod
+    def link_id(url):
+        return item_id(url)
+
+    @staticmethod
+    def own_id(text):
+        text = (text or "").strip()
+        return text if re.fullmatch(r"[0-9]{11,15}", text) else ""
 
     def set_delivery_postcode(self, page, line):
         """eBay's postage calculator the bot knows is the AU one; on eBay US the address is checked at checkout."""

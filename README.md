@@ -144,6 +144,11 @@ number `UNREAD` (so a rerun cannot buy it twice) and an error asking you to chec
 
   The values are never logged or shown; the window says "card ending 1111". Not set: the line fails before checkout
   with the names of the missing variables.
+* **The right product (US only).** Right after the product page opens, the bot compares the ASIN (Amazon US) or the item
+  number (eBay US) the page shows with the one in the order's product link (`vendors/product_id.py`). Another product:
+  the link is opened one more time, then the line is `failed` ("Amazon opened ASIN ..., this order needs ...") and nothing
+  is bought. A page that shows no ID is not bought from either. The same check runs before a price is reported to the web
+  app. eBay has one item number for all colours and sizes of a listing, so a wrong choice there is not seen by this check.
 * **Customer postcode on the product page.** Right after the product page opens, before stock and price are read:
   * Amazon AU: "Deliver to" at the top of the page is set to the customer's postcode (the postcode,
     then the customer's suburb from Amazon's list for it, then Apply; no matching suburb picks that postcode's first

@@ -12,7 +12,7 @@ from core.address import AU_STATES, VALID_STATE_CODES, is_po_box, state_name
 from core.price import parse_price
 from core.attention import wait_for_human
 from core.stock import IN_STOCK_NO_NUMBER, parse_stock
-
+from . import product_id
 
 log = logging.getLogger("orderbot")
 
@@ -815,6 +815,28 @@ class Vendor:
             self.guard(page)
 
     sets_postcode = True  # False: the product page is left as it is, and checkout checks the customer's address
+
+    # ---- is it the ordered product? (US only, see vendors.product_id) ----
+    checks_product_id = False   # True: the page must show the same ASIN / item number as the order's product link
+    SHOP = ID_NAME = ID_JS = ""
+
+    @staticmethod
+    def link_id(url):
+        """The product's ID in a product link ('' when it has none)."""
+        return ""
+
+    @staticmethod
+    def own_id(text):
+        """The vendor SKU when it is such an ID itself, for a product link without one."""
+        return ""
+
+    def open_product_again(self, page, url, wanted_id):
+        """Another product opened: open the ordered one again."""
+        self.open_product(page, url)
+
+    def check_product(self, page, url, vendor_sku=""):
+        """Is the open page the product of ``url``? Returns a product_id.IdCheck."""
+        return product_id.check(self, page, url, vendor_sku) if self.checks_product_id else product_id.RIGHT
 
     def set_delivery_postcode(self, page, line):
         """Make the product page show stock and price for the customer's postcode (line.postcode).
