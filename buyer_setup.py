@@ -1,5 +1,6 @@
 """One-click buying laptop: the steps behind the windows of setup/buyer.ps1.
 
+    python buyer_setup.py who              which buying laptop this one is now and which one the setup file makes, as JSON
     python buyer_setup.py configure        write agent.json (server and token from the setup file)
     python buyer_setup.py info             the stores, their cards on this laptop and the purchase accounts, as JSON
     python buyer_setup.py save <file>      keep the cards and the protected address names from the settings window
@@ -34,8 +35,9 @@ def configure(root=ROOT, env=os.environ):
     if server and token:
         cfg.update(server=server.rstrip("/"), token=token)
     if not cfg.get("server") or not cfg.get("token"):
-        raise SystemExit("Start setup with the file you downloaded from the app (Orders, Buying laptop).")
-    cfg.update(buy_laptop=True, auto_update=True, regions=["us"], vpn_account="")
+        raise SystemExit("Start setup with the file you downloaded from the app (Orders, Buying laptops).")
+    cfg.update(buy_laptop=True, auto_update=True, regions=["us"])
+    cfg.setdefault("vpn_account", "")   # laptop_ip.py
     cfg.setdefault("poll_seconds", 5)
     cfg.setdefault("human_wait_minutes", 15)
     write_config(cfg, root)
@@ -43,13 +45,26 @@ def configure(root=ROOT, env=os.environ):
 
 
 def from_app(cfg, http=requests):
-    """{"stores": ["WMS", ...], "accounts": [{"name", "vendor", "email", "stores"}]}"""
+    """{"name": "AMH", "stores": ["AMH", ...], "accounts": [{"name", "vendor", "email", "stores"}]}"""
     r = http.get(cfg["server"].rstrip("/") + "/api/v1/ingest/order-bot/buy-setup/",
                  headers={"Authorization": f"Bearer {cfg['token']}"}, timeout=30)
     if r.status_code in (401, 403):
-        raise SystemExit("This setup file is no longer valid. Download a new one in the app: Orders, Buying laptop.")
+        raise SystemExit("This setup file is no longer valid. Download a new one in the app: Orders, Buying laptops.")
     r.raise_for_status()
     return r.json()
+
+
+def who(root=ROOT, http=requests, env=os.environ):
+    """{"now", "new"}: another laptop's setup file on this one would make it buy for other stores. Blank: not known, or
+    no longer a buying laptop."""
+    def name(server, token):
+        try:
+            return str(from_app({"server": server, "token": token}, http).get("name") or "") if server and token else ""
+        except (SystemExit, requests.RequestException):
+            return ""
+    cfg = read_config(root)
+    return {"now": name(cfg.get("server"), cfg.get("token")),
+            "new": name(*(str(env.get(k) or "").strip() for k in ("SPH_SERVER", "SPH_TOKEN")))}
 
 
 def _key(name):
@@ -61,6 +76,7 @@ def info(root=ROOT, http=requests):
     data = from_app(cfg, http)
     cards = {_key(k): str(v) for k, v in (cfg.get("store_cards") or {}).items()}
     return {
+        "name": data.get("name") or "US",
         "stores": [{"name": s, "card": cards.get(_key(s), "")} for s in data.get("stores") or []],
         "accounts": [{**a, "shop": SHOPS[a["vendor"]][0]} for a in data.get("accounts") or [] if a["vendor"] in SHOPS],
         "keep_addresses": ", ".join(cfg.get("keep_addresses") or []),
@@ -172,6 +188,9 @@ def main(argv=None):
     args = list(sys.argv[1:] if argv is None else argv)
     if args == ["configure"]:
         configure()
+        return 0
+    if args == ["who"]:
+        print("RESULT " + json.dumps(who()))
         return 0
     if args == ["info"]:
         print(json.dumps(info()))

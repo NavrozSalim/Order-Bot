@@ -1,10 +1,35 @@
 # One-click setup of a fetch laptop. Started by the setup file downloaded from the app (Orders, Fetch laptops),
 # which has already put the bot in %USERPROFILE%\SellerPilotFetchBot\app. Needs no administrator, Python or Git.
-# Running it again is safe: it keeps what is already there and carries on.
+# Running it again is safe: it keeps what is already there and carries on. The setup file of another account adds that
+# account to this laptop: one window fetches for all of them, one at a time.
 $account = $env:SPH_ACCOUNT
 $title = "$account fetch laptop setup"
-$steps = 8
+$steps = 9
+# The marketplaces of the account's stores in the app. A setup file from before this was in it: both.
+$shops = @("$env:SPH_SHOPS" -split ',' | Where-Object { $_ })
+$hasReverb = $shops.Count -eq 0 -or $shops -contains 'reverb'
 . (Join-Path $PSScriptRoot 'common.ps1')
+
+function Get-Accounts {
+    # The accounts this laptop fetches for: each has its own settings file. Python may not be here yet.
+    $files = @(Join-Path $app 'agent.json') + @(Get-ChildItem -Path (Join-Path $app 'accounts\*\agent.json') -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
+    $names = foreach ($file in $files) {
+        if (Test-Path -LiteralPath $file) { try { (Get-Content -LiteralPath $file -Raw -Encoding UTF8 | ConvertFrom-Json).account } catch { } }
+    }
+    return @($names | Where-Object { $_ } | Select-Object -Unique)
+}
+
+function Test-OtherAccount {
+    # True when this account may be set up here: it is here already, it is the first one, or the person says yes.
+    $here = @(Get-Accounts)
+    if ($here.Count -eq 0 -or $here -contains $account) { return $true }
+    $names = $here -join ' and '
+    return (Show-Message ("This laptop already fetches the orders of $names.`n`nAdd $account to it too? $names $(if ($here.Count -gt 1) { 'stay' } else { 'stays' }) as before.`n`n" +
+        "The bot fetches for one account at a time. Before each fetch it connects the IP of that account and opens that " +
+        "account's own Chrome profile.") 'YesNo' 'Question') -eq 'Yes'
+}
+
+function Get-Setting($name) { return "$(& $python laptop_setup.py setting $name)" }
 
 function Get-ChromeProfiles {
     # PowerShell 5.1: ConvertFrom-Json gives one array object, so it is unrolled with ForEach-Object.
@@ -87,8 +112,9 @@ function Test-Etsy {
 
 function Set-Etsy {
     # Returns '' when Etsy is ready or not wanted here, else what is still to do.
-    Write-Step 7 'Chrome profile for Etsy'
-    $folder = Select-ChromeProfile 'Etsy' (Get-Setting 'etsy_chrome_profile') 'No Etsy shop here'
+    Write-Step 8 'Chrome profile for Etsy'
+    $folder = Select-ChromeProfile 'Etsy' (Get-Setting 'etsy_chrome_profile') $(if ($hasReverb) { 'No Etsy shop here' })
+    if (-not $folder -and -not $hasReverb) { throw 'No Chrome profile was chosen.' }
     if (-not $folder) {
         & $python laptop_setup.py no-etsy | Out-Host
         Write-Host '  Etsy is left out on this laptop.'
@@ -96,7 +122,7 @@ function Set-Etsy {
     }
     & $python laptop_setup.py use-etsy $folder | Out-Host
     if ($LASTEXITCODE -ne 0) { return 'the Chrome profile for Etsy could not be used. Run the setup file again.' }
-    Write-Step 8 'Etsy (Etsy opens in your Chrome for a moment)'
+    Write-Step 9 'Etsy (Etsy opens in your Chrome for a moment)'
     $result = Test-Etsy
     for ($i = 0; $i -lt 3 -and $result -eq 3; $i++) {
         if (-not (Show-ExtensionGuide $folder)) { break }
@@ -107,36 +133,63 @@ function Set-Etsy {
     return 'Etsy is not signed in yet. Sign in to the Etsy shop in Chrome, then run the setup file again.'
 }
 
-function Set-BotProfile {
+function Set-Reverb {
+    # Returns the exit code of the sign-in step, 0 also when the account has no Reverb store.
+    if (-not $hasReverb) {
+        Write-Step 6 'Reverb'
+        & $python laptop_setup.py no-reverb | Out-Host
+        Write-Host "  $account has no Reverb store in the app, so Reverb is left out."
+        return 0
+    }
+    Write-Step 6 'Chrome profile for Reverb'
     $folder = Select-ChromeProfile 'Reverb' (Get-Setting 'chrome_profile')
     if (-not $folder) { throw 'No Chrome profile was chosen.' }
     & $python laptop_setup.py use $folder | Out-Host
     if ($LASTEXITCODE -ne 0) { throw 'The Chrome profile could not be used.' }
+    Write-Step 7 'Reverb sign-in (Reverb opens in your Chrome for a moment)'
+    # -u: its messages show at once. Python keeps them until the end when they go through a pipe.
+    & $python -u laptop_setup.py sign-in | Out-Host
+    return $LASTEXITCODE
 }
 
 function Add-Shortcuts {
+    $here = @(Get-Accounts)
     $start = Join-Path $root 'start.bat'
-    $signIn = Join-Path $root 'reverb-sign-in.bat'
-    Set-StartFile $start "$account fetch bot" "It fetches the $account orders when you click Fetch in the app."
-    Set-BatchFile $signIn @"
+    $name = if ($here.Count -gt 1) { 'Fetch bot' } else { "$account fetch bot" }
+    Set-StartFile $start $name "It fetches the orders of $($here -join ' and ') when you click Fetch in the app."
+    $desktop = [Environment]::GetFolderPath('Desktop')
+    $startup = [Environment]::GetFolderPath('Startup')
+    foreach ($place in $desktop, $startup) {
+        New-Shortcut $place $name $start
+        foreach ($other in $here) { if ("$other fetch bot" -ne $name) { Remove-Shortcut $place "$other fetch bot" $start } }
+    }
+    if ($hasReverb) {
+        $signIn = Join-Path $root "reverb-sign-in-$account.bat"
+        Set-BatchFile $signIn @"
 @echo off
 cd /d "%~dp0app"
 title $account Reverb sign-in
+set "SPH_ACCOUNT=$account"
 "..\python\python.exe" laptop_setup.py sign-in
 echo.
 pause
 "@
-    $desktop = [Environment]::GetFolderPath('Desktop')
-    New-Shortcut $desktop "$account fetch bot" $start
-    New-Shortcut $desktop "$account Reverb sign-in" $signIn
-    New-Shortcut ([Environment]::GetFolderPath('Startup')) "$account fetch bot" $start
+        New-Shortcut $desktop "$account Reverb sign-in" $signIn
+    }
     return $start
 }
+
+# Dot-sourced (". setup.ps1"): the functions only.
+if ($MyInvocation.InvocationName -eq '.') { return }
 
 try {
     if (-not $root -or -not $account -or -not (Test-Path -LiteralPath (Join-Path $app 'agent.py'))) {
         throw 'Start setup with the file you downloaded from the app (Orders, Fetch laptops).'
     }
+    if (-not (Test-OtherAccount)) { Write-Host '  Nothing was changed.'; exit 0 }
+    $root = [System.IO.Path]::GetFullPath($root).TrimEnd('\')
+    $app = Join-Path $root 'app'
+    $python = Join-Path $root 'python\python.exe'
     Set-Location -LiteralPath $app
     Stop-OldBot
     Write-Step 1 'Python'
@@ -148,20 +201,23 @@ try {
     Write-Step 4 'Settings of this laptop'
     & $python laptop_setup.py configure
     if ($LASTEXITCODE -ne 0) { throw 'The settings could not be saved.' }
-    Write-Step 5 'Chrome profile'
-    Set-BotProfile
     $start = Add-Shortcuts
-    Write-Step 6 'Reverb sign-in (Reverb opens in your Chrome for a moment)'
-    # -u: its messages show at once. Python keeps them until the end when they go through a pipe.
-    & $python -u laptop_setup.py sign-in | Out-Host
-    $result = $LASTEXITCODE
+    Write-Step 5 "IP for $account (SoftEther)"
+    Set-Connection $account
+    $result = Set-Reverb
     $etsyLeft = Set-Etsy
     Start-Process -FilePath $start -WorkingDirectory $root
+    if ($etsyLeft -and -not $hasReverb) {
+        [void](Show-Message "The bot is installed, but Etsy is not ready: $etsyLeft" 'OK' 'Warning')
+        exit 0
+    }
     if ($etsyLeft) {
         [void](Show-Message ("Etsy is not ready: $etsyLeft`n`nThe next window tells you about Reverb.") 'OK' 'Warning')
     }
     if ($result -eq 0) {
-        [void](Show-Message ("This laptop is ready to fetch $account orders.`n`n" +
+        $here = @(Get-Accounts)
+        $more = if ($here.Count -gt 1) { " It fetches for $($here -join ' and ') now, one at a time." }
+        [void](Show-Message ("This laptop is ready to fetch $account orders.$more`n`n" +
             "The bot starts by itself with Windows. Keep its window open, and do not let the laptop sleep or lock.`n`n" +
             "In the app, open the $account store on the Orders page and click Fetch."))
     } elseif ($result -eq 2) {

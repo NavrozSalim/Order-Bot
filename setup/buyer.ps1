@@ -1,9 +1,9 @@
-# One-click setup of the US buying laptop. Started by the setup file downloaded from the app (Orders, Buying laptop),
+# One-click setup of a US buying laptop. Started by the setup file downloaded from the app (Orders, Buying laptops),
 # which has already put the bot in %USERPROFILE%\SellerPilotOrderBot\app. The desktop icon "US order bot settings"
-# runs it again: to change a card, to sign in again, or after a store was added.
+# runs it again: to change a card or the IP, to sign in again, or after a store was added.
 # Running it again is safe: it keeps what is already there and carries on.
 $title = 'US buying laptop setup'
-$steps = 7
+$steps = 8
 . (Join-Path $PSScriptRoot 'common.ps1')
 
 function Wait-OtherBot {
@@ -25,6 +25,15 @@ function Wait-Order {
         $answer = Show-Message ("The order bot is working on an order right now.`n`nWait until it is done, then click Retry.") 'RetryCancel' 'Warning'
         if ($answer -ne 'Retry') { throw 'Nothing was changed: the bot is working on an order.' }
     }
+}
+
+function Test-SameLaptop {
+    # The setup file of another buying laptop: this one would stop buying for its stores.
+    $who = Invoke-Step 'buyer_setup.py' 'who'
+    if (-not $who.now -or -not $who.new -or $who.now -eq $who.new) { return }
+    $answer = Show-Message ("This laptop is the $($who.now) buying laptop. This setup file is for the $($who.new) buying laptop.`n`n" +
+        "Make this one the $($who.new) buying laptop? Then no laptop buys for the stores of the $($who.now) laptop any more.") 'YesNo' 'Warning'
+    if ($answer -ne 'Yes') { throw "Nothing was changed. Run this file on the $($who.new) buying laptop." }
 }
 
 function New-SettingsForm($info) {
@@ -108,7 +117,7 @@ if ($MyInvocation.InvocationName -eq '.') { return }
 
 try {
     if (-not $root -or -not (Test-Path -LiteralPath (Join-Path $app 'agent.py'))) {
-        throw 'Start setup with the file you downloaded from the app (Orders, Buying laptop).'
+        throw 'Start setup with the file you downloaded from the app (Orders, Buying laptops).'
     }
     $root = [System.IO.Path]::GetFullPath($root).TrimEnd('\')
     $app = Join-Path $root 'app'
@@ -124,16 +133,21 @@ try {
     Write-Step 3 'Chrome'
     Install-Chrome
     Write-Step 4 'Stores and purchase accounts from the app'
+    Test-SameLaptop
     & $python buyer_setup.py configure | Out-Host
     if ($LASTEXITCODE -ne 0) { throw 'The settings could not be saved.' }
     $text = & $python buyer_setup.py info | Out-String
     if ($LASTEXITCODE -ne 0) { throw 'The stores could not be read from the app. The reason is shown above.' }
     $info = $text | ConvertFrom-Json
-    if (@($info.stores).Count -eq 0) { throw 'The app has no US store with an Auto buying vendor yet. Add one in Store Settings, Auto Purchasing.' }
+    if (@($info.stores).Count -eq 0) { throw 'This laptop has no US store with an Auto buying vendor yet. Give it one in the app: Orders, Buying laptops.' }
+    $title = "$($info.name) buying laptop setup"
+    Write-Host "  This is the $($info.name) buying laptop."
     Write-Step 5 'The card of each store'
     Set-Cards $info
     $start = Add-Shortcuts
-    Write-Step 6 'Sign in to the purchase accounts'
+    Write-Step 6 'IP of this laptop (SoftEther)'
+    Set-Connection "the stores of the $($info.name) buying laptop"
+    Write-Step 7 'Sign in to the purchase accounts'
     $list = (@($info.accounts) | ForEach-Object { "-  $($_.shop): $($_.name)$(if ($_.email) { " ($($_.email))" })" }) -join "`n"
     [void](Show-Message ("Chrome now opens for each purchase account, one after the other:`n`n$list`n`n" +
         "Sign in to the shop in that window. Chrome closes by itself when it is signed in.`n`n" +
@@ -141,7 +155,7 @@ try {
     # -u: its messages show at once. Python keeps them until the end when they go through a pipe.
     & $python -u buyer_setup.py sign-in | Out-Host
     $result = $LASTEXITCODE
-    Write-Step 7 'Start the bot'
+    Write-Step 8 'Start the bot'
     Start-Process -FilePath $start -WorkingDirectory $root
     if ($result -eq 0) {
         [void](Show-Message ("This laptop is ready to buy US orders.`n`n" +

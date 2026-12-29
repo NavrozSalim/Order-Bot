@@ -52,7 +52,7 @@ def test_profile_of_the_normal_chrome_is_chosen_and_left_alone(tmp_path, chrome)
         laptop_setup.use_profile("Profile 9", tmp_path, chrome)
 
 
-def test_shop_is_forgotten_with_another_profile_or_account(tmp_path, chrome):
+def test_shop_is_forgotten_with_another_profile(tmp_path, chrome):
     laptop_setup.configure(tmp_path, ENV)
     laptop_setup.use_profile("Profile 4", tmp_path, chrome)
     rp.save_shop("wms-music", tmp_path)
@@ -61,8 +61,6 @@ def test_shop_is_forgotten_with_another_profile_or_account(tmp_path, chrome):
     assert rp.saved_shop(tmp_path) == "wms-music" and cfg(tmp_path)["chrome_profile"] == "Profile 4"
     laptop_setup.use_profile("Default", tmp_path, chrome)
     assert rp.saved_shop(tmp_path) == "" and cfg(tmp_path)["chrome_profile"] == "Default"
-    laptop_setup.configure(tmp_path, {**ENV, "SPH_ACCOUNT": "ZAK"})  # the laptop goes to another account
-    assert "chrome_profile" not in cfg(tmp_path)
 
 
 def sign_in(tmp_path, page, said):
@@ -129,7 +127,7 @@ class Http:
         version = url.endswith("/version/")
 
         class R:
-            content = self.data
+            status_code, content = 200, self.data
             raise_for_status = staticmethod(lambda: None)
             json = staticmethod(lambda: {"version": "b" * 40} if version else {})
         return R()

@@ -55,7 +55,7 @@ def test_settings_of_a_buying_laptop(tmp_path):
 
 
 def test_settings_need_the_setup_file_the_first_time(tmp_path):
-    with pytest.raises(SystemExit, match="Buying laptop"):
+    with pytest.raises(SystemExit, match="Buying laptops"):
         bs.configure(tmp_path, {})
 
 
@@ -70,6 +70,22 @@ def test_stores_and_accounts_come_from_the_app(tmp_path):
     assert info["keep_addresses"] == "Own Name, Other Name"
     with pytest.raises(SystemExit, match="no longer valid"):
         bs.info(tmp_path, App(status=403))
+
+
+def test_the_setup_file_of_another_laptop_is_noticed(tmp_path):
+    class Named(App):
+        names = {"tok": "US", "new": "AMH"}
+
+        def get(self, url, headers=None, **k):
+            name = self.names.get(headers["Authorization"].split()[1])
+            return Resp({**APP, "name": name}) if name else Resp(status=403)
+    assert bs.who(tmp_path, Named(), {**ENV, "SPH_TOKEN": "new"}) == {"now": "", "new": "AMH"}     # a new laptop
+    bs.configure(tmp_path, ENV)
+    assert bs.who(tmp_path, Named(), {**ENV, "SPH_TOKEN": "new"}) == {"now": "US", "new": "AMH"}
+    assert bs.who(tmp_path, Named(), {}) == {"now": "US", "new": ""}                               # the settings icon
+    bs.configure(tmp_path, {**ENV, "SPH_TOKEN": "replaced"})
+    assert bs.who(tmp_path, Named(), {**ENV, "SPH_TOKEN": "new"})["now"] == ""
+    assert bs.info(tmp_path, App())["name"] == "US" and bs.info(tmp_path, App({**APP, "name": "AMH"}))["name"] == "AMH"
 
 
 def test_cards_are_four_digits_and_an_empty_one_is_left_out(tmp_path):
@@ -301,4 +317,4 @@ def test_setup_script_and_bot_agree():
     for name in ("setup.ps1", "buyer.ps1"):
         assert ". (Join-Path $PSScriptRoot 'common.ps1')" in (SETUP / name).read_text(encoding="ascii")
     steps = [int(n) for n in re.findall(r"Write-Step (\d)", text)]
-    assert steps == list(range(1, 8)) and "$steps = 7" in text
+    assert steps == list(range(1, 9)) and "$steps = 8" in text

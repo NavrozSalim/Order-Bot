@@ -326,7 +326,8 @@ def test_an_update_that_does_not_install_restarts_the_bot_only_every_half_hour(t
     assert look(NewBot()) is True
     assert look(NewBot()) is False      # restarted, still the old version: not again every minute
     newer = NewBot()
-    newer.get = lambda url, **k: type("R", (), {"raise_for_status": lambda s: None, "json": lambda s: {"version": "c" * 40}})()
+    newer.get = lambda url, **k: type("R", (), {"status_code": 200, "raise_for_status": lambda s: None,
+                                                "json": lambda s: {"version": "c" * 40}})()
     assert look(newer) is True          # another push is taken at once
     os.utime(tmp_path / TRIED_FILE, (time.time() - 1801,) * 2)
     assert look(newer) is True

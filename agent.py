@@ -19,6 +19,7 @@ from pathlib import Path
 
 import requests
 
+from core.softether import LaptopVpn
 from core.vpn import DEFAULT_ACCOUNT, DEFAULT_IP, Vpn
 
 ROOT = Path(__file__).resolve().parent
@@ -34,7 +35,7 @@ EXIT_UPDATE = 75              # start.bat gets the new version and starts the bo
 EXIT_ALREADY_RUNNING = 76     # start.bat closes
 ONE_BOT_PORT = 47613          # held while a fetch laptop's bot runs, so a second window does not start another
 BUY_BOT_PORT = 47614          # the same for a one-click buying laptop (agent.json "buy_laptop")
-BUSY_FILE = "work/busy.txt"    # one-click buying laptop: there while a job runs, so setup does not stop the bot in it
+BUSY_FILE = "work/busy.txt"    # one-click laptop: there while a job runs, so setup and sign-in do not come in between
 LOG_DAYS = 14  # logs/agent-<date>.log: everything this window showed, kept two weeks
 EXIT_MEANING = {
     0: "finished",
@@ -158,12 +159,28 @@ def _default_fetcher(marketplace, dest_dir, root):
     return fetch_orders_file(marketplace, cfg, dest_dir)
 
 
+def vpn_for(cfg):
+    """AU laptop and laptops set up by hand: core.vpn. One-click US laptops: the connection chosen in their setup."""
+    if cfg.get("fetch_only") or cfg.get("buy_laptop"):
+        return LaptopVpn.from_config(cfg, own_internet=bool(cfg.get("own_internet")))
+    return Vpn.from_config(cfg)
+
+
+def names(items):
+    items = list(items)
+    return " and ".join(filter(None, [", ".join(items[:-1]), *items[-1:]]))
+
+
 class Agent:
+    """``place``: the settings folder of a fetch laptop's account (see fetch_accounts), the bot's own folder otherwise."""
+
     def __init__(self, cfg, http=requests, sleep=time.sleep, popen=subprocess.Popen, root=ROOT,
-                 fetcher=_default_fetcher, vpn=None):
+                 fetcher=_default_fetcher, vpn=None, place=None):
         self.cfg, self.http, self.sleep, self.popen, self.root = cfg, http, sleep, popen, Path(root)
         self.fetcher = fetcher
-        self.vpn = vpn if vpn is not None else Vpn.from_config(cfg)
+        self.place = Path(place) if place else self.root
+        self.neighbours = []    # the other accounts of a fetch laptop
+        self.vpn = vpn if vpn is not None else vpn_for(cfg)
         self.headers = {"Authorization": f"Bearer {cfg['token']}"}
         self.log_dir = self.root / "logs"
         self.update_checked = time.monotonic()  # start.bat has just looked for an update
@@ -225,13 +242,13 @@ class Agent:
     def url(self, path):
         return self.cfg["server"] + path
 
-    def next_job(self):
-        params = {"kinds": FETCH_KINDS if self.cfg.get("fetch_only") else KINDS}
+    def next_job(self, kinds=None):
+        params = {"kinds": kinds or (FETCH_KINDS if self.cfg.get("fetch_only") else KINDS)}
         if self.cfg.get("regions"):
             params["regions"] = ",".join(self.cfg["regions"])
         if self.cfg.get("fetch_only"):  # shown in the web app's Fetch laptops window
             params.update(self.laptop_info())
-        elif self.cfg.get("buy_laptop"):  # shown in the web app's Buying laptop window
+        elif self.cfg.get("buy_laptop"):  # shown in the web app's Buying laptops window
             params.update(self.buyer_info())
         r = self.http.get(self.url("/api/v1/ingest/order-bot/next-job/"), headers=self.headers,
                           params=params, timeout=30)
@@ -239,11 +256,19 @@ class Agent:
         data = r.json()
         return data if data.get("job_id") else None
 
+    def still_here(self):
+        """This account's light in the web app stays on while the laptop works for another one. Takes no job."""
+        try:
+            self.next_job("none")
+        except Exception:
+            pass
+
     def laptop_info(self):
         from core.reverb_portal import saved_shop
         from laptop_update import current_version
-        info = {"version": current_version(self.root), "shop": saved_shop(self.root),
-                "profile": self.cfg.get("chrome_profile_name") or self.cfg.get("chrome_profile")}
+        info = {"version": current_version(self.root), "shop": saved_shop(self.place),
+                "profile": next(filter(None, map(self.cfg.get, ("chrome_profile_name", "chrome_profile",
+                                                               "etsy_chrome_profile_name", "etsy_chrome_profile"))), "")}
         return {k: str(v) for k, v in info.items() if v}
 
     def buyer_info(self):
@@ -319,9 +344,16 @@ class Agent:
         def report_in():
             while not done.wait(REPORT_IN_SECONDS):
                 self._cancelled(job)  # the status check also marks the laptop as seen
+                for seat in self.neighbours:
+                    seat.still_here()
         threading.Thread(target=report_in, daemon=True).start()
         try:
-            result = self.fetcher(job["marketplace"], work, self.root)
+            if isinstance(self.vpn, LaptopVpn):
+                from fetch_accounts import take_ip
+                why = take_ip(self.vpn, self.cfg.get("account") or "this account", lambda msg: self.say(f"  {msg}"))
+                if why:
+                    raise RuntimeError(why)
+            result = self.fetcher(job["marketplace"], work, self.place)
             path, note = result if isinstance(result, tuple) else (result, "")
             path = Path(path)
             with open(path, "rb") as fh:
@@ -350,12 +382,20 @@ class Agent:
 
     def refuse_off_vpn(self, job):
         """Stop the job when the laptop is not on the VPN's public IP. Returns the exit code, or None to go on."""
-        ok, msg = self.vpn.check()
+        acct = self.vpn.account
+        if isinstance(self.vpn, LaptopVpn):
+            if self.cfg.get("fetch_only"):
+                return None     # run_fetch takes the account's IP itself: Chrome has to be closed for it
+            ok, msg = self.vpn.connect(lambda said: self.say(f"  {said}"))
+            text = (f"STOPPED: {msg} Nothing was bought. Connect {acct} in SoftEther VPN Client on the buying laptop, then "
+                    "try again. When its IP has changed for good, double-click 'US order bot settings' on the desktop and "
+                    "choose the connection again.")
+        else:
+            ok, msg = self.vpn.check()
+            text = (f"{msg} Nothing was bought or fetched. Connect {acct} in SoftEther VPN Client "
+                    f"(or restart the order bot agent) and try again.")
         if ok:
             return None
-        acct = self.vpn.account
-        text = (f"{msg} Nothing was bought or fetched. Connect {acct} in SoftEther VPN Client "
-                f"(or restart the order bot agent) and try again.")
         self.say(f"  {text}")
         out = self.root / "work" / job["job_id"] / "output"
         out.mkdir(parents=True, exist_ok=True)
@@ -502,7 +542,7 @@ class Agent:
             self.mark_busy(False)
 
     def mark_busy(self, busy):
-        if not self.cfg.get("buy_laptop"):
+        if not (self.cfg.get("buy_laptop") or self.cfg.get("fetch_only")):
             return
         path = self.root / BUSY_FILE
         try:
@@ -514,42 +554,75 @@ class Agent:
         except OSError:
             pass
 
-    def loop(self):
+    def ask(self, seat, failing):
+        """The next job of this account, or None. A problem is told once, not every few seconds."""
+        who = f"{seat.cfg.get('account')}: " if self.neighbours else ""
+        try:
+            job = seat.next_job()
+        except Exception as e:
+            if seat not in failing:
+                failing.append(seat)
+                if getattr(getattr(e, "response", None), "status_code", 0) in (401, 403) and who:
+                    self.say(f"{who}this laptop does not fetch these orders any more. The account was removed in the web "
+                             "app, or a newer setup file was made for it.")
+                else:
+                    self.say(f"{who}cannot reach the server (will keep trying): {type(e).__name__}: {e}")
+            return None
+        if seat in failing:
+            failing.remove(seat)
+            self.say(f"{who}server reachable again")
+        return job
+
+    def loop(self, others=()):
+        """``others``: the other accounts of a fetch laptop. The laptop does one job at a time, the accounts take turns."""
+        seats = [self, *others]
+        for seat in seats:
+            seat.neighbours = [s for s in seats if s is not seat]
         self.prune_logs()
         self.mark_busy(False)  # left behind when the laptop was switched off during a job
-        if self.vpn.enabled:
-            self.say(f"Connecting SoftEther VPN {self.vpn.account} (expect public IP {self.vpn.ip})...")
-        ok, msg = self.vpn.connect()
-        self.say(("  " if ok else "  WARNING: ") + msg + ("" if ok else " Jobs will be stopped until it is connected."))
+        if self.cfg.get("fetch_only"):  # connected right before a fetch: Chrome may be open now
+            for seat in seats:
+                if seat.vpn.account:
+                    self.say(f"  {seat.cfg.get('account')} uses the SoftEther connection {seat.vpn.account} "
+                             f"(IP {seat.vpn.ip}).")
+        else:
+            if self.vpn.enabled:
+                self.say(f"Connecting SoftEther VPN {self.vpn.account} (expect public IP {self.vpn.ip})...")
+            ok, msg = self.vpn.connect()
+            self.say(("  " if ok else "  WARNING: ") + msg + ("" if ok else " Jobs will be stopped until it is connected."))
         self.say(f"Order bot laptop agent polling {self.cfg['server']} (Ctrl+C to stop). "
                  f"This window is also saved in {self.log_dir}")
         if self.cfg.get("fetch_only"):
-            self.say(f"  Fetches the orders of {self.cfg.get('account') or 'this account'} when you click Fetch in the "
-                     "web app. This laptop never buys anything.")
+            self.say(f"  Fetches the orders of {names(s.cfg.get('account') or 'this account' for s in seats)} when you "
+                     "click Fetch in the web app. This laptop never buys anything.")
         elif self.cfg.get("regions"):
             self.say(f"  Buys orders of {' and '.join(r.upper() for r in self.cfg['regions'])} stores only "
                      f"(agent.json \"regions\").")
         else:
             self.say('  Buys orders of every country. With an AU and a US laptop, set "regions" in agent.json '
                      '(["au"] or ["us"]) on each.')
-        failing = False
+        from fetch_accounts import on_hold
+        failing, held = [], False
         while True:
             if self.update_due():   # before the next order is taken, so waiting orders get the newest bot too
                 self.say("A newer version of the bot is ready: restarting with it.")
                 return EXIT_UPDATE
-            try:
-                job = self.next_job()
-                if failing:
-                    self.say("server reachable again")
-                failing = False
-            except Exception as e:
-                if not failing:  # once, not every 15 s
-                    self.say(f"cannot reach the server (will keep trying): {type(e).__name__}: {e}")
-                failing = True
-                job = None
-            if job:
-                self.run_one(job)
-                self.say("waiting for the next job...")
+            if self.cfg.get("fetch_only") and on_hold(self.root):
+                if not held:
+                    self.say("Someone signs in on this laptop now: the bot waits until that is done.")
+                held = True
+                for seat in seats:
+                    seat.still_here()
+                self.sleep(self.cfg["poll_seconds"])
+                continue
+            held = False
+            for seat in seats:
+                job = self.ask(seat, failing)
+                if job:
+                    seats = [s for s in seats if s is not seat] + [seat]
+                    seat.run_one(job)
+                    self.say("waiting for the next job...")
+                    break
             else:
                 self.sleep(self.cfg["poll_seconds"])
 
@@ -568,10 +641,25 @@ def hold_one_bot(port=ONE_BOT_PORT):
         return None
 
 
+def other_accounts(cfg, root=ROOT):
+    """The accounts of a fetch laptop after the first one, each as an agent with its own token, profiles and IP."""
+    from fetch_accounts import folders
+
+    places = [folder for folder in folders(root).values() if folder != Path(root)]
+    configs = [load_config(folder / "agent.json") for folder in places]
+    everyone = [cfg, *configs]
+    for c in everyone:
+        c["own_internet"] = any(o.get("vpn_account") for o in everyone)
+        c["other_tokens"] = [o["token"] for o in everyone if o is not c]
+    return [Agent(c, root=root, place=place) for c, place in zip(configs, places)]
+
+
 def main():
     console_safe()
     try:
-        agent = Agent(load_config())
+        cfg = load_config()
+        others = other_accounts(cfg) if cfg.get("fetch_only") else []
+        agent = Agent(cfg)
     except SystemExit as e:
         print(f"AGENT DID NOT START: {e}")
         return 1
@@ -581,7 +669,7 @@ def main():
         print("The bot is already running on this laptop in another window. This one closes.")
         return EXIT_ALREADY_RUNNING
     try:
-        return agent.loop() or 0
+        return (agent.loop(others) if others else agent.loop()) or 0
     except KeyboardInterrupt:
         agent.say("Agent stopped (Ctrl+C).")
         return 0

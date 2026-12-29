@@ -51,7 +51,8 @@ def reverb_chrome(root=ROOT, **options):
     cfg = laptop_config(root)
     profile = str(cfg.get("chrome_profile") or "").strip()
     if not profile:
-        raise PortalError("No Chrome profile is chosen on this laptop. Run the setup file again and pick the profile.")
+        raise PortalError("No Chrome profile is chosen for the Reverb shop of this account. Run its setup file again and "
+                          "pick the profile.")
     return OwnChrome(profile, chrome_path=str(cfg.get("chrome_path") or ""), **options)
 
 

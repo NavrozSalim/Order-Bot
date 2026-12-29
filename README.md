@@ -225,22 +225,33 @@ account refer to folders on this laptop. Screenshots stay on the laptop under `w
 
 ## One-click fetch laptops
 
-US stores: each account (WMS, ZAK, INHA, ...) has its own laptop that only downloads the orders file. Buying stays on
-the buying laptop. A fetch laptop never gets a purchase, and the buying laptop never gets a Reverb or Etsy fetch.
+US stores: a fetch laptop only downloads the orders file of its account (WMS, ZAK, INHA, ...). One laptop can do it for
+one account or for several. Buying stays on the buying laptops. A fetch laptop never gets a purchase, and a buying laptop
+never gets a Reverb or Etsy fetch.
 
 Set one up:
 
 1. In the app: Orders, **Fetch laptops**, **Download setup** next to the account.
 2. Copy the file to that laptop and double-click it. It installs its own Python, the libraries, Chrome if it is
    missing, and the bot, in `%USERPROFILE%\SellerPilotFetchBot`. Nothing on the laptop has to be there before.
-3. Pick the Chrome profile that is signed in to Reverb. If none is, pick one and sign in when Reverb opens. Chrome is
-   not closed and nothing is copied.
-4. Pick the Chrome profile that is signed in to the account's Etsy shop (it may be another one), or "No Etsy shop here".
+3. Pick the SoftEther connection (IP) of the account, or "No VPN: this laptop's own internet". Setup connects it, shows
+   the IP and asks if it is right. A laptop without any SoftEther connection that was set up before is not asked.
+4. Pick the Chrome profile that is signed in to Reverb. If none is, pick one and sign in when Reverb opens. Chrome is
+   not closed and nothing is copied. An account without a Reverb store in the app skips this.
+5. Pick the Chrome profile that is signed in to the account's Etsy shop (it may be another one), or "No Etsy shop here".
    Setup then shows how to load the orders extension into that profile, once: Chrome lets only a person do that.
 
 The setup makes two desktop icons: **<account> fetch bot** (starts by itself with Windows; keep the window open and the
 laptop awake and unlocked) and **<account> Reverb sign-in** (opens Reverb in that profile, to sign in and to check it).
 
+- **Several accounts on one laptop:** run the setup file of each account on it, one after the other. Setup asks "This
+  laptop already fetches the orders of AMH. Add SSL to it too?". One window, **Fetch bot**, fetches for all of them, one
+  at a time (`fetch_accounts.py`). Each account has its own token, Chrome profile, SoftEther connection and Reverb shop:
+  the first one in `agent.json` and `shop.json`, the others in `accounts/<account>/`.
+- **IP:** the bot connects the account's connection, turns the others off and checks the IP before it opens the shop
+  (`core/softether.py`, `laptop_ip.py`). On another IP nothing is opened and the Orders page says why. Before it changes
+  the IP it waits until a person has closed all Chrome windows, for at most `human_wait_minutes`, because an open shop
+  would see the change. It never closes Chrome itself.
 - **What Fetch does:** `reverb.com/my/selling/orders`, Export, Orders, Download Export, then it sends the file to the
   app (`core/reverb_portal.py`). It runs only when someone clicks Fetch.
 - **Etsy:** Etsy gives no orders file, so the extension in `etsy-extension` reads `etsy.com/your/orders/sold`, opens the
@@ -269,16 +280,24 @@ laptop awake and unlocked) and **<account> Reverb sign-in** (opens Reverb in tha
 
 ## One-click buying laptop (US)
 
-The laptop that buys the US orders of all stores, set up with one file. The AU laptop and laptops set up by hand
-(`run_agent.bat`) work as before.
+A laptop that buys the US orders of its stores, set up with one file. There can be several, each with its own stores,
+purchase accounts and IP: an order goes only to the laptop of its store. The laptop that was set up before this could be
+chosen has no list in the app and buys for every US store that no other laptop was given. The AU laptop and laptops set
+up by hand (`run_agent.bat`) work as before.
 
-1. In the app, open a US store on the Orders page, click **Buying laptop**, then **Download setup**.
+1. In the app, open a US store on the Orders page, click **Buying laptops**, **Add laptop**, give it a name and its stores,
+   then **Download setup**. Choose the purchase account of each store first (Store Settings, Auto Purchasing).
 2. On the laptop, double-click the file. It installs Python, the libraries and Chrome when they are missing.
 3. Type the last 4 digits of the card of each store, and the names on your own saved Amazon and eBay addresses.
-4. Sign in to each purchase account in the Chrome window that opens. It closes by itself.
+4. Pick the SoftEther connection (IP) of this laptop, or "No VPN: this laptop's own internet".
+5. Sign in to each purchase account in the Chrome window that opens. It closes by itself.
 
+- **IP:** the bot checks it before every order and connects it again when it is off. On another IP it buys nothing and
+  the order says so. Setup warns when a fetch bot or listing bot is on the same laptop: they would change the IP under
+  each other.
 - Everything is in `%USERPROFILE%\SellerPilotOrderBot`: `app` (this repo), `python`, `start.bat`, `settings.bat`. Desktop
-  icons: **US order bot** (also starts with Windows) and **US order bot settings** (cards and sign-in again).
+  icons: **US order bot** (also starts with Windows) and **US order bot settings** (cards, IP and sign-in again, also
+  after the laptop was given another store in the app).
 - `agent.json` gets `"buy_laptop": true`. With it: a store without a card in `store_cards` buys nothing, every purchase
   account has its own Chrome profile made from its name in the app (rename the account there: sign in again), only one
   such bot runs, and the bot updates itself from `main` when it has no order in work.
@@ -290,7 +309,8 @@ The laptop that buys the US orders of all stores, set up with one file. The AU l
   Before saving, nothing of the earlier customer may be left in the form, and the order page must show the customer's
   address. With names in `keep_addresses`, Amazon and eBay US also take the first address without such a name when none
   of the bot's own is in the list. Code: `vendors/typed_addresses.py`, `edit_typed_address` in the two US shops.
-- Only one laptop may buy the US orders. Setup asks to close a `run_agent.bat` window, and never closes it itself.
+- Two laptops never share a store. The setup file of another buying laptop is noticed: setup asks before it changes which
+  laptop this one is. Setup asks to close a `run_agent.bat` window, and never closes it itself.
 - Code: `setup/buyer.ps1` (windows), `setup/common.ps1` (shared with the fetch laptop's `setup.ps1`), `buyer_setup.py`.
 
 ## Auto Purchasing (web app Orders page)

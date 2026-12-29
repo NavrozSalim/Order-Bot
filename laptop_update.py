@@ -22,11 +22,15 @@ TRIED_FILE = "update_tried.txt"   # the version the running bot last restarted f
 RETRY_SECONDS = 1800              # that version did not get installed: restart for it again after half an hour
 # Files that belong to the laptop, never to the package.
 KEEP = {"agent.json", "portals.json", "accounts.json", "shop.json", ".env"}
-KEEP_FOLDERS = ("chrome-profiles/", "logs/", "work/", "output/")
+KEEP_FOLDERS = ("accounts/", "chrome-profiles/", "logs/", "work/", "output/")
 
 
 def config(root=ROOT):
-    return json.loads((Path(root) / "agent.json").read_text(encoding="utf-8-sig"))
+    cfg = json.loads((Path(root) / "agent.json").read_text(encoding="utf-8-sig"))
+    # A fetch laptop with several accounts gets the bot with any of their tokens: one of them can be removed in the app.
+    from fetch_accounts import settings
+    cfg["other_tokens"] = [c["token"] for c in settings(root).values() if c.get("token") not in (None, "", cfg["token"])]
+    return cfg
 
 
 def current_version(root=ROOT):
@@ -37,7 +41,10 @@ def current_version(root=ROOT):
 
 
 def _get(cfg, path, http, timeout):
-    r = http.get(cfg["server"].rstrip("/") + path, headers={"Authorization": f"Bearer {cfg['token']}"}, timeout=timeout)
+    for token in (cfg["token"], *cfg.get("other_tokens", ())):
+        r = http.get(cfg["server"].rstrip("/") + path, headers={"Authorization": f"Bearer {token}"}, timeout=timeout)
+        if r.status_code not in (401, 403):
+            break
     r.raise_for_status()
     return r
 

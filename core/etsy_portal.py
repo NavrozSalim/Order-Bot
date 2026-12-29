@@ -102,7 +102,7 @@ def no_button(view, root=ROOT):
         return ("Etsy is open on the laptop, but Chrome does not let the bot see what is on the page. Close all Chrome "
                 "windows on the laptop once, then try again.")
     return ("The orders extension is not in this Chrome profile yet. In Chrome open chrome://extensions, switch on "
-            f"Developer mode, click Load unpacked and choose the folder {extension_folder(root)}. Then try again.")
+            f"Developer mode, click Load unpacked and choose the folder {extension_folder()}. Then try again.")
 
 
 def open_orders_page(page, root=ROOT):
