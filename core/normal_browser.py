@@ -8,7 +8,8 @@ shows a bar that it is being controlled. Nothing is copied: no cookie and no pas
 The extension lets the bot in with the key it shows to the person. agent.json keeps the choice and the key:
     "account_browsers": {"AMH Amazon": {"browser": "msedge", "profile": "Profile 2", "profile_name": "AMH"}}
     "browser_keys": {"msedge/Profile 2": "..."}
-An account without a choice uses the bot's own Chrome (browser.py).
+An account without a choice, or with a blank "browser", uses the bot's own Chrome (browser.py). "none": the person said
+that this account is not signed in anywhere yet, so nothing is opened or bought with it.
 """
 import json
 import os
@@ -23,6 +24,7 @@ EXTENSION_ID = "mmlmfjhmonkocbjadbfplnigmagldckm"
 STORE_PAGE = f"https://chromewebstore.google.com/detail/playwright-extension/{EXTENSION_ID}"
 KEY_PAGE = f"chrome-extension://{EXTENSION_ID}/manage.html"
 CLIENT_NAME = "SellerPilot order bot"
+NONE = "none"
 CONNECT_SECONDS = 90
 START_SECONDS = 8       # the browser was closed: time to open before it is asked for a tab
 AGAIN = "Double-click 'US order bot settings' on the desktop and choose the profile again."
@@ -71,6 +73,8 @@ def choice(account_name, root=ROOT):
     except Exception:
         return None
     own = (cfg.get("account_browsers") or {}).get(account_name) if cfg.get("buy_laptop") else None
+    if own and own.get("browser") == NONE:
+        return {"browser": NONE, "account": account_name}
     if not own or own.get("browser") not in BROWSERS or not own.get("profile"):
         return None
     return {**own, "key": (cfg.get("browser_keys") or {}).get(place(own["browser"], own["profile"]), "")}
@@ -98,6 +102,9 @@ def open_browser(own, popen=subprocess.Popen, env=os.environ):
 def connect(pw, own, say=lambda text: print(text, flush=True), popen=subprocess.Popen, sleep=time.sleep, running=is_open,
             env=os.environ):
     """The browser with only the bot's tabs. They close when the bot lets go; the person's tabs stay as they are."""
+    if own["browser"] == NONE:
+        raise BrowserStartError(f"the purchase account {own['account']} is not signed in on this laptop yet. Double-click "
+                                "'US order bot settings' on the desktop and choose where it is signed in.")
     browser, key = own["browser"], own.get("key") or ""
     label = BROWSERS[browser][0]
     where = f"the {label} profile {own.get('profile_name') or own['profile']}"

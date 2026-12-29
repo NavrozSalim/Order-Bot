@@ -457,6 +457,7 @@ def test_setup_scripts_and_steps_agree():
     buyer = (setup / "buyer.ps1").read_text(encoding="ascii")
     assert buyer.index("    Test-SameLaptop\n") < buyer.index("buyer_setup.py configure")
     main = buyer[buyer.index("\ntry {"):]
-    assert main.index("Test-SharedAccounts $info") < main.index("Set-Cards $info") < main.index("    Set-Connection ") \
-        < main.index("Set-SignIn $info")
+    assert main.index("Set-Cards $info") < main.index("    Set-Connection ") < main.index("Set-SignIn $info")
+    look = buyer[buyer.index("function Set-SignIn"):]
+    assert look.index("Test-SharedAccounts $info") < look.index("Set-Extensions $info") < look.index("buyer_setup.py sign-in")
     assert json.dumps(sorted(set(fa.HOLD_FILE.split("/")))) == '["hold.txt", "work"]'

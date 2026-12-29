@@ -35,22 +35,20 @@ function Test-SameLaptop {
     $answer = Show-Message ("This laptop is the $($who.now) buying laptop. This setup file is for the $($who.new) buying laptop.`n`n" +
         "One laptop runs one order bot. To buy for both here, for example one group in Chrome and the other in Edge, click No. " +
         "Then in the app (Orders, Buying laptops): remove the $($who.new) laptop, and give its stores to the $($who.now) laptop " +
-        "with Change stores. After that, double-click 'US order bot settings' on this desktop: it asks Chrome or Edge for each " +
-        "purchase account.`n`n" +
+        "with Change stores. After that, double-click 'US order bot settings' on this desktop: it asks for each store " +
+        "which Chrome or Edge profile it buys in.`n`n" +
         "Yes: make this one the $($who.new) buying laptop. Then no laptop buys for the stores of the $($who.now) laptop any more.") 'YesNo' 'Warning'
     if ($answer -ne 'Yes') { throw "Nothing was changed. This is still the $($who.now) buying laptop." }
 }
 
 function Test-SharedAccounts($info) {
-    # The app picks the same account for the stores of two laptops when a store was not given its own.
-    $shared = @($info.accounts | Where-Object { $_.also_on })
-    if ($shared.Count -eq 0) { return }
+    # Only for the bot's own Chrome: a store in a browser profile already got an account of its own. $true: another login.
+    $shared = @($info.accounts | Where-Object { $_.also_on -and $_.asked -and -not $_.browser })
+    if ($shared.Count -eq 0) { return $false }
     $list = ($shared | ForEach-Object { "-  $($_.name): also on the $($_.also_on) buying laptop" }) -join "`n"
-    $answer = Show-Message ("In the app, the stores of this laptop buy with a purchase account of another laptop:`n`n$list`n`n" +
+    return (Show-Message ("These purchase accounts are used by the stores of another laptop too:`n`n$list`n`n" +
         "Is it really the same Amazon or eBay login on both laptops?`n`n" +
-        "No: stop here. In the app, open Store Settings, Auto Purchasing of each store of this laptop and add its own " +
-        "purchase account. Then double-click this file again.") 'YesNo' 'Warning'
-    if ($answer -ne 'Yes') { throw 'Stopped: give the stores of this laptop their own purchase account in the app first.' }
+        "No: the stores of this laptop get a purchase account of their own in the app.") 'YesNo' 'Warning') -eq 'No'
 }
 
 function Open-InProfile($browser, $folder, $address) {
@@ -100,64 +98,147 @@ function Get-Browsers {
 
 function Add-Extension($browser, $folder) {
     # Only a person can add an extension. $false: not added.
+    $asked = $false
     while ($true) {
-        $there = Get-Browsers | Where-Object { $_.browser -eq $browser.browser } | ForEach-Object { $_.profiles } |
-            Where-Object { $_.folder -eq $folder -and $_.extension }
-        if ($there) { return $true }
+        $profiles = @(Get-Browsers | Where-Object { $_.browser -eq $browser.browser } | ForEach-Object { $_.profiles } | ForEach-Object { $_ })
+        $this = $profiles | Where-Object { $_.folder -eq $folder } | Select-Object -First 1
+        if ($this.extension) { return $true }
+        $not = ''
+        if ($asked) {
+            $not = "The extension is not in this profile yet.`n"
+            $wrong = $profiles | Where-Object { $_.extension } | Select-Object -First 1
+            if ($wrong) { $not += "It was found in the profile '$($wrong.name)': add it in '$($this.name)' too.`n" }
+            Write-Host "  The extension is not in the $($browser.label) profile $($this.name) yet."
+            $not += "`n"
+        }
         Open-InProfile $browser $folder $browser.store_page
         $other = if ($browser.browser -eq 'msedge') { "If Edge asks, click 'Allow extensions from other stores' at the top first.`n" }
-        $answer = Show-Message ("Add Microsoft's 'Playwright Extension' to this $($browser.label) profile. This is needed once. With it, " +
-            "$($browser.label) lets the bot work in this profile.`n`n" +
+        $answer = Show-Message ("$($not)Add Microsoft's 'Playwright Extension' to the $($browser.label) profile '$($this.name)'. " +
+            "This is needed once. With it, $($browser.label) lets the bot work in this profile.`n`n" +
             "Its page in the Chrome Web Store opens now in that profile.`n$other" +
             "Click the blue button (Add to Chrome, or Get), then 'Add extension'.`n`n" +
             "When it is added, wait a few seconds and click Retry here.") 'RetryCancel'
         if ($answer -ne 'Retry') { return $false }
+        $asked = $true
     }
 }
 
-function Select-Place($a, $newKey) {
-    # Asks where a purchase account is signed in and keeps the answer. $false: a window was closed.
-    $who = "$($a.shop) purchase account $($a.name)$(if ($a.email) { " ($($a.email))" })"
-    while ($true) {
-        $found = Get-Browsers
-        $names = @($found | ForEach-Object { "$($_.label), in one of its profiles on this laptop" })
-        $names += "Nowhere yet: I sign in once in the bot's own Chrome"
-        $chosen = -1
-        if ($a.asked) { $chosen = $found.Count }
-        for ($i = 0; $i -lt $found.Count; $i++) { if ($a.browser -and $found[$i].browser -eq $a.browser) { $chosen = $i } }
-        $pick = Select-One "Where is the $who signed in on this laptop?" $names $chosen 'Next'
-        if ($pick -lt 0) { return $false }
-        $env:SPH_BUY_ACCOUNT = $a.name
-        $env:SPH_BROWSER = $env:SPH_PROFILE = $env:SPH_KEY = ''
-        if ($pick -lt $found.Count) {
-            $browser = $found[$pick]
-            $profiles = @($browser.profiles | ForEach-Object { $_ })
-            if ($profiles.Count -eq 0) {
-                [void](Show-Message "$($browser.label) has no profile on this laptop yet." 'OK' 'Warning')
-                continue
-            }
-            $names = @($profiles | ForEach-Object { "$($_.name)$(if ($_.email) { "   ($($_.email))" })   [$($_.folder)]" })
-            $chosen = -1
-            for ($i = 0; $i -lt $profiles.Count; $i++) {
-                if ($browser.browser -eq $a.browser -and $profiles[$i].folder -eq $a.profile) { $chosen = $i }
-            }
-            $pick = Select-One ("Which $($browser.label) profile is signed in to the ${who}?`n" +
-                "The bot gets into everything that is signed in there, so best use a profile that is only for buying.") $names $chosen 'Use this profile'
-            if ($pick -lt 0) { continue }
-            $folder = $profiles[$pick].folder
-            if (-not (Add-Extension $browser $folder)) { continue }
-            if ($newKey -or -not $profiles[$pick].key) {
-                $env:SPH_KEY = Read-ExtensionKey $browser $folder
-                if (-not $env:SPH_KEY) { continue }
-            }
-            $env:SPH_BROWSER = $browser.browser
-            $env:SPH_PROFILE = $folder
-            Install-NewPlaywright
-        }
-        try { Invoke-Step 'buyer_setup.py' 'use-browser' } finally { $env:SPH_KEY = '' }
-        $a.asked = $true; $a.browser = $env:SPH_BROWSER; $a.profile = $env:SPH_PROFILE
-        return $true
+function Set-Extensions($info, $newKey) {
+    # Every chosen profile once: its extension and its key. $newKey: "msedge/Profile 2" whose key did not work.
+    foreach ($place in @($info.accounts | Where-Object { $_.profile } | ForEach-Object { "$($_.browser)/$($_.profile)" } | Select-Object -Unique)) {
+        $name, $folder = $place -split '/', 2
+        $browser = Get-Browsers | Where-Object { $_.browser -eq $name } | Select-Object -First 1
+        Install-NewPlaywright
+        if (-not (Add-Extension $browser $folder)) { return $false }
+        if ($place -ne $newKey -and ($browser.profiles | Where-Object { $_.folder -eq $folder -and $_.key })) { continue }
+        $env:SPH_BROWSER = $name
+        $env:SPH_PROFILE = $folder
+        $env:SPH_KEY = Read-ExtensionKey $browser $folder
+        if (-not $env:SPH_KEY) { return $false }
+        try { [void](Invoke-Step 'buyer_setup.py' 'save-key') } finally { $env:SPH_KEY = '' }
     }
+    return $true
+}
+
+function New-PlacesForm($info, $places) {
+    # One line per store, one list per shop. Tag: the lists, for Read-PlacesForm and a check of this window.
+    $needs = @($info.needs | ForEach-Object { $_ })
+    $vendors = @($needs | ForEach-Object { $_.vendor } | Select-Object -Unique)
+    $width = 190 + 300 * $vendors.Count
+    $form = New-Object System.Windows.Forms.Form -Property @{
+        Text = $title; ClientSize = "$($width + 32),480"; StartPosition = 'CenterScreen'; TopMost = $true
+        FormBorderStyle = 'FixedDialog'; MaximizeBox = $false; MinimizeBox = $false
+        Font = (New-Object System.Drawing.Font 'Segoe UI', 10)
+    }
+    $label = New-Object System.Windows.Forms.Label -Property @{
+        Text = "Where is the purchase account of each store signed in on this laptop?`n" +
+            "Pick the browser and its profile. Best use profiles that are only for buying: the bot gets into everything there."
+        Location = '16,12'; Size = "$width,$(if ($vendors.Count -gt 1) { 48 } else { 66 })"; UseMnemonic = $false
+    }
+    $form.Controls.Add($label)
+    $rows = New-Object System.Windows.Forms.Panel -Property @{ Location = '16,106'; Size = "$width,300"; AutoScroll = $true; BorderStyle = 'FixedSingle' }
+    $boxes = @()
+    $x = 160
+    foreach ($vendor in $vendors) {
+        $shop = ($needs | Where-Object { $_.vendor -eq $vendor } | Select-Object -First 1).shop
+        $form.Controls.Add((New-Object System.Windows.Forms.Label -Property @{ Text = $shop; Location = "$($x + 16),82"; Size = '280,22' }))
+        $y = 10
+        foreach ($store in $info.stores) {
+            if ($x -eq 160) { $rows.Controls.Add((New-Object System.Windows.Forms.Label -Property @{ Text = $store.name; Location = "10,$($y + 3)"; Size = '146,24'; UseMnemonic = $false })) }
+            $need = $needs | Where-Object { $_.store -eq $store.name -and $_.vendor -eq $vendor } | Select-Object -First 1
+            if ($need) {
+                $box = New-Object System.Windows.Forms.ComboBox -Property @{ Location = "$x,$y"; Size = '284,26'; DropDownStyle = 'DropDownList'; DropDownWidth = 460; MaxDropDownItems = 20 }
+                foreach ($place in $places) { [void]$box.Items.Add($place.text) }
+                if ($need.asked) {
+                    for ($i = 0; $i -lt $places.Count; $i++) { if ($places[$i].browser -eq $need.browser -and $places[$i].profile -eq $need.profile) { $box.SelectedIndex = $i } }
+                }
+                $box.Tag = @{ Store = $store.name; Vendor = $vendor; Shop = $shop; Was = $box.SelectedIndex }
+                $rows.Controls.Add($box)
+                $boxes += $box
+            }
+            $y += 34
+        }
+        $x += 296
+    }
+    foreach ($box in $boxes) {
+        $box.Add_SelectedIndexChanged({
+            # AMH is picked: AMH-ETSY follows as long as it has the same or nothing, and the other shop when it has nothing.
+            $me = $this.Tag
+            $was = $me.Was
+            $me.Was = $this.SelectedIndex
+            foreach ($other in $boxes) {
+                $same = $other.Tag.Vendor -eq $me.Vendor
+                if (($same -and $other.Tag.Store -eq "$($me.Store)-ETSY" -and $other.SelectedIndex -in -1, $was) -or
+                    (-not $same -and $other.Tag.Store -eq $me.Store -and $other.SelectedIndex -eq -1)) { $other.SelectedIndex = $this.SelectedIndex }
+            }
+        }.GetNewClosure())
+    }
+    $wrong = New-Object System.Windows.Forms.Label -Property @{ Location = '16,412'; Size = "$width,22"; ForeColor = 'Firebrick' }
+    $save = New-Object System.Windows.Forms.Button -Property @{ Text = 'Save'; Location = "$($width - 134),438"; Size = '150,32' }
+    $save.Add_Click({
+        $open = @($boxes | Where-Object { $_.SelectedIndex -lt 0 })
+        if ($open.Count) { $wrong.Text = "$($open[0].Tag.Store): pick where its $($open[0].Tag.Shop) account is signed in."; [void]$open[0].Focus() } else { $form.DialogResult = 'OK' }
+    }.GetNewClosure())
+    $form.Controls.AddRange(@($rows, $wrong, $save))
+    $form.AcceptButton = $save
+    $form.Tag = @{ Boxes = $boxes; Save = $save; Wrong = $wrong; Label = $label }
+    return $form
+}
+
+function Read-PlacesForm($form, $places) {
+    return @($form.Tag.Boxes | ForEach-Object {
+        @{ store = $_.Tag.Store; vendor = $_.Tag.Vendor; browser = $places[$_.SelectedIndex].browser; profile = $places[$_.SelectedIndex].profile }
+    })
+}
+
+function Select-Places($info) {
+    # The answers of the window, or $null when it was closed.
+    $places = @(Get-Browsers | ForEach-Object {
+        $b = $_
+        $b.profiles | ForEach-Object { $_ } | ForEach-Object {
+            [pscustomobject]@{ browser = $b.browser; profile = $_.folder; text = "$($b.label): $($_.name)$(if ($_.email) { "  ($($_.email))" })  [$($_.folder)]" }
+        }
+    })
+    $places += [pscustomobject]@{ browser = ''; profile = ''; text = "The bot's own Chrome: I sign in there once" }
+    $places += [pscustomobject]@{ browser = 'none'; profile = ''; text = 'Nowhere yet: buy nothing there' }
+    $form = New-PlacesForm $info $places
+    try {
+        if ($form.ShowDialog() -ne 'OK') { return $null }
+        return Read-PlacesForm $form $places
+    } finally { $form.Dispose() }
+}
+
+function Save-Places($rows, $separate) {
+    $file = Join-Path $root 'places.new.json'
+    [System.IO.File]::WriteAllText($file, (ConvertTo-Json -Depth 4 @{ rows = @($rows); separate = $separate }), (New-Object System.Text.UTF8Encoding $false))
+    & $python -u buyer_setup.py use-places $file | Out-Host
+    if ($LASTEXITCODE -ne 0) { throw 'The browsers of the stores could not be saved. The reason is shown above.' }
+}
+
+function Get-Info {
+    $text = & $python buyer_setup.py info | Out-String
+    if ($LASTEXITCODE -ne 0) { throw 'The stores could not be read from the app. The reason is shown above.' }
+    return $text | ConvertFrom-Json
 }
 
 function Install-NewPlaywright {
@@ -167,33 +248,46 @@ function Install-NewPlaywright {
 }
 
 function Set-SignIn($info) {
-    # Every purchase account: where it is signed in, then a look whether it really is. 0: all are.
-    $left = 0
-    foreach ($a in @($info.accounts)) {
-        $ask = $true
-        $newKey = $false
-        while ($true) {
-            if ($ask -and -not (Select-Place $a $newKey)) { $left++; break }
-            $window = if ($a.browser -eq 'msedge') { 'Edge' } else { 'Chrome' }
-            Write-Host "  $($a.shop) opens in $window now. Sign in there when it asks. Its window or tab closes by itself: do not close it."
-            $env:SPH_BUY_ACCOUNT = $a.name
-            # -u: its messages show at once. Python keeps them until the end when they go through a pipe.
-            & $python -u buyer_setup.py sign-in | Out-Host
-            $result = $LASTEXITCODE
-            if ($result -eq 0) { break }
-            $answer = Show-Message ("The purchase account $($a.name) is not signed in yet. The black window says why.`n`n" +
-                "Yes: open it again.`n" +
-                "No: choose another browser or profile, or copy the key again.`n" +
-                "Cancel: do it later with 'US order bot settings' on the desktop. Nothing is bought with this account until then.") 'YesNoCancel' 'Warning'
-            if ($answer -eq 'Cancel') { $left++; break }
-            $ask = $answer -eq 'No'
-            $newKey = $ask -and $result -eq 4
+    # Where each store's accounts are signed in, then a look whether they really are. 0: all are.
+    $ready = @{}
+    $newKey = ''
+    while ($true) {
+        $rows = Select-Places $info
+        if (-not $rows) { return 3 }
+        Save-Places $rows $false
+        $info = Get-Info
+        if (Test-SharedAccounts $info) {
+            Save-Places $rows $true
+            $info = Get-Info
         }
+        $again = -not (Set-Extensions $info $newKey)
+        $newKey = ''
+        $left = @($info.accounts | Where-Object { $_.browser -eq 'none' }).Count
+        foreach ($a in @($info.accounts | Where-Object { $_.browser -ne 'none' })) {
+            if ($again) { break }
+            $place = "$($a.browser)/$($a.profile)"
+            if ($ready["$($a.name) $place"]) { continue }
+            $window = if ($a.browser -eq 'msedge') { 'Edge' } else { 'Chrome' }
+            while ($true) {
+                Write-Host "  $($a.shop) opens in $window now. Sign in there when it asks. Its window or tab closes by itself: do not close it."
+                $env:SPH_BUY_ACCOUNT = $a.name
+                # -u: its messages show at once. Python keeps them until the end when they go through a pipe.
+                & $python -u buyer_setup.py sign-in | Out-Host
+                $result = $LASTEXITCODE
+                if ($result -eq 0) { $ready["$($a.name) $place"] = $true; break }
+                $answer = Show-Message ("The $($a.shop) account of $(@($a.stores) -join ', ') is not signed in yet. The black window says why.`n`n" +
+                    "Yes: open it again.`n" +
+                    "No: choose another browser or profile, or copy the key again.`n" +
+                    "Cancel: do it later with 'US order bot settings' on the desktop. Nothing is bought there until then.") 'YesNoCancel' 'Warning'
+                if ($answer -eq 'Cancel') { $left++; break }
+                if ($answer -eq 'No') { $again = $true; if ($result -eq 4 -and $a.profile) { $newKey = $place }; break }
+            }
+        }
+        $env:SPH_BUY_ACCOUNT = ''
+        if ($again) { continue }
+        if ($left) { return 3 }
+        return 0
     }
-    $env:SPH_BUY_ACCOUNT = ''
-    if (@($info.accounts).Count -eq 0) { & $python -u buyer_setup.py sign-in | Out-Host; return $LASTEXITCODE }
-    if ($left) { return 3 }
-    return 0
 }
 
 function New-SettingsForm($info) {
@@ -296,13 +390,11 @@ try {
     Test-SameLaptop
     & $python buyer_setup.py configure | Out-Host
     if ($LASTEXITCODE -ne 0) { throw 'The settings could not be saved.' }
-    $text = & $python buyer_setup.py info | Out-String
-    if ($LASTEXITCODE -ne 0) { throw 'The stores could not be read from the app. The reason is shown above.' }
-    $info = $text | ConvertFrom-Json
+    $info = Get-Info
     if (@($info.stores).Count -eq 0) { throw 'This laptop has no US store with an Auto buying vendor yet. Give it one in the app: Orders, Buying laptops.' }
+    if (@($info.needs).Count -eq 0) { throw 'The app has to be updated first: update the Main server, then start this again.' }
     $title = "$($info.name) buying laptop setup"
     Write-Host "  This is the $($info.name) buying laptop."
-    Test-SharedAccounts $info
     Write-Step 5 'The card of each store'
     Set-Cards $info
     $start = Add-Shortcuts
@@ -310,11 +402,12 @@ try {
     Set-Connection "the stores of the $($info.name) buying laptop"
     Write-Step 7 'Sign in to the purchase accounts'
     $result = Set-SignIn $info
+    $info = Get-Info
     Write-Step 8 'Start the bot'
     Start-Process -FilePath $start -WorkingDirectory $root
     if ($result -eq 0) {
-        $care = if (@($info.accounts | Where-Object { $_.browser }).Count) {
-            "The bot opens its own tab in the profile you chose. The browser shows a bar at the top that it is being controlled: " +
+        $care = if (@($info.accounts | Where-Object { $_.profile }).Count) {
+            "The bot opens its own tab in the profiles you chose. The browser shows a bar at the top that it is being controlled: " +
             "do not click Cancel there, and do not cover or close that window while an order is in work.`n`n"
         }
         [void](Show-Message ("This laptop is ready to buy US orders.`n`n$care" +

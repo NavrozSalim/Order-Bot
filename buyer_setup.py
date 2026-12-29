@@ -5,8 +5,9 @@
     python buyer_setup.py info             the stores, their cards on this laptop and the purchase accounts, as JSON
     python buyer_setup.py save <file>      keep the cards and the protected address names from the settings window
     python buyer_setup.py browsers         Chrome and Edge on this laptop with their profiles, as JSON
-    python buyer_setup.py use-browser      where the purchase account SPH_BUY_ACCOUNT is signed in: SPH_BROWSER (chrome,
-                                           msedge, or blank: the bot's own Chrome), SPH_PROFILE and SPH_KEY
+    python buyer_setup.py use-places <file>  where the purchase accounts of each store are signed in. The app gives the
+                                           stores of one login a purchase account of their own when they need one
+    python buyer_setup.py save-key         the key SPH_KEY of the extension in the profile SPH_BROWSER, SPH_PROFILE
     python buyer_setup.py sign-in          open every purchase account (or only SPH_BUY_ACCOUNT) until it is signed in
 
 Which stores and purchase accounts there are comes from the web app. The laptop keeps only the last 4 digits of each
@@ -82,14 +83,19 @@ def info(root=ROOT, http=requests):
     data = from_app(cfg, http)
     cards = {_key(k): str(v) for k, v in (cfg.get("store_cards") or {}).items()}
     chosen = cfg.get("account_browsers") or {}
+
+    def place(account):
+        """asked: a person has said where this account is signed in ("browser" is blank for the bot's own Chrome)."""
+        return {"asked": account in chosen, "browser": chosen.get(account, {}).get("browser", ""),
+                "profile": chosen.get(account, {}).get("profile", "")}
     return {
         "name": data.get("name") or "US",
         "stores": [{"name": s, "card": cards.get(_key(s), "")} for s in data.get("stores") or []],
-        # asked: a person has said where this account is signed in ("browser" is blank for the bot's own Chrome).
-        "accounts": [{**a, "shop": SHOPS[a["vendor"]][0], "asked": a["name"] in chosen,
-                      "browser": chosen.get(a["name"], {}).get("browser", ""),
-                      "profile": chosen.get(a["name"], {}).get("profile", "")}
+        "accounts": [{**a, "shop": SHOPS[a["vendor"]][0], **place(a["name"])}
                      for a in data.get("accounts") or [] if a["vendor"] in SHOPS],
+        # Every store with every shop it buys from: one line of the window that asks where it is signed in.
+        "needs": [{**n, "shop": SHOPS[n["vendor"]][0], **place(n["account"])}
+                  for n in data.get("needs") or [] if n["vendor"] in SHOPS],
         "keep_addresses": ", ".join(cfg.get("keep_addresses") or []),
     }
 
@@ -136,29 +142,95 @@ def browsers(root=ROOT, env=os.environ):
     return {"rows": rows}
 
 
-def use_browser(root=ROOT, env=os.environ):
-    account, browser, profile, key = (str(env.get(k) or "").strip()
-                                      for k in ("SPH_BUY_ACCOUNT", "SPH_BROWSER", "SPH_PROFILE", "SPH_KEY"))
-    if not account:
-        raise SystemExit("No purchase account was given.")
+def _without_etsy(store):
+    return re.sub(r"-ETSY$", "", store, flags=re.IGNORECASE)
+
+
+def logins(rows, needs, also_on, separate=False):
+    """What the settings window says, as the logins of this laptop: [{vendor, stores, browser, profile, new}].
+
+    A profile can only be signed in to one account of a shop, so the stores with the same profile have one login. In the
+    bot's own Chrome each purchase account of the app has its own profile, so there the app says which stores belong
+    together. ``new``: the app has to give these stores an account of their own first, because they have none, several, or
+    one that other stores with another login have too. ``separate``: also when only another laptop has it."""
+    account = {(_key(n["store"]), n["vendor"]): n["account"] for n in needs}
+    groups = {}
+    for r in rows:
+        now = account[_key(r["store"]), r["vendor"]]
+        where = (r["browser"], r["profile"]) if r["browser"] in normal_browser.BROWSERS else \
+            (r["browser"], now if now and not r["browser"] else _without_etsy(r["store"]))
+        groups.setdefault((r["vendor"], *where), []).append((r, now))
+    out = []
+    for (vendor, *_), members in groups.items():
+        first, names = members[0][0], {now for _, now in members}
+        name = next(iter(names))
+        shared = any(name in {now for _, now in other} for key, other in groups.items()
+                     if other is not members and key[0] == vendor)
+        own_chrome = not first["browser"]
+        out.append({"vendor": vendor, "stores": [r["store"] for r, _ in members], "browser": first["browser"],
+                    "profile": first["profile"],
+                    "new": len(names) > 1 or not name or (shared and not own_chrome)
+                    or (bool(also_on.get((vendor, name))) and (separate or not own_chrome))})
+    return out
+
+
+def use_places(path, root=ROOT, http=requests, env=os.environ, say=print):
+    """Keep where each store's purchase accounts are signed in: {"rows": [{store, vendor, browser, profile}], "separate"}.
+    browser: chrome, msedge, blank (the bot's own Chrome) or "none" (nowhere yet)."""
+    path = Path(path)
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+    finally:
+        path.unlink(missing_ok=True)
     cfg = read_config(root)
-    chosen, keys = dict(cfg.get("account_browsers") or {}), dict(cfg.get("browser_keys") or {})
-    if not browser:
-        chosen[account] = {"browser": ""}
-        print(f"{account}: the bot's own Chrome.")
-    else:
-        row = next((r for r in browsers(root, env)["rows"] if r["browser"] == browser), {"profiles": []})
-        found = next((p for p in row["profiles"] if p["folder"] == profile), None)
-        if found is None:
-            raise SystemExit("This profile is not on this laptop.")
-        if key:
-            key = key.split("=", 1)[-1].strip()  # copied as PLAYWRIGHT_MCP_EXTENSION_TOKEN=...
-            if not re.fullmatch(r"[A-Za-z0-9_-]{20,200}", key):
-                raise SystemExit("This is not the key of the extension.")
-            keys[normal_browser.place(browser, profile)] = key
-        chosen[account] = {"browser": browser, "profile": profile, "profile_name": found["name"]}
-        print(f"{account}: {row['label']}, profile {found['name']}.")
-    cfg.update(account_browsers=chosen, browser_keys=keys)
+    app = from_app(cfg, http)
+    if "needs" not in app:
+        raise SystemExit("The app has to be updated first: update the Main server, then start this again.")
+    rows = [{**r, "browser": r.get("browser") or "", "profile": r.get("profile") or ""} for r in data["rows"]]
+    if {(_key(r["store"]), r["vendor"]) for r in rows} != {(_key(n["store"]), n["vendor"]) for n in app["needs"]}:
+        raise SystemExit("The stores of this laptop have changed in the app. Start this again.")
+    names = {(b["browser"], p["folder"]): (b["label"], p["name"]) for b in browsers(root, env)["rows"] for p in b["profiles"]}
+    if any(r["browser"] in normal_browser.BROWSERS and (r["browser"], r["profile"]) not in names for r in rows):
+        raise SystemExit("A profile is no longer on this laptop. Start this again.")
+    also_on = {(a["vendor"], a["name"]): a.get("also_on") for a in app["accounts"]}
+    found = logins(rows, app["needs"], also_on, bool(data.get("separate")))
+    if any(g["new"] for g in found):
+        r = http.post(cfg["server"].rstrip("/") + "/api/v1/ingest/order-bot/buy-setup/", timeout=60,
+                      headers={"Authorization": f"Bearer {cfg['token']}"},
+                      json={"logins": [{"vendor": g["vendor"], "stores": g["stores"]} for g in found if g["new"]]})
+        if r.status_code == 400:
+            raise SystemExit(r.json().get("error") or "The app did not take the stores.")
+        r.raise_for_status()
+        app = r.json()
+    account = {(_key(n["store"]), n["vendor"]): n["account"] for n in app["needs"]}
+    chosen = {}
+    for g in found:
+        name = account[_key(g["stores"][0]), g["vendor"]]
+        if not name or name in chosen:      # one account in two places: orders would be bought with the wrong login
+            raise SystemExit(f"The app gave {', '.join(g['stores'])} no purchase account of their own. Choose one in Store "
+                             "Settings, Auto Purchasing, then start this again.")
+        shop, stores = SHOPS[g["vendor"]][0], ", ".join(g["stores"])
+        if g["browser"] in normal_browser.BROWSERS:
+            label, profile = names[g["browser"], g["profile"]]
+            chosen[name] = {"browser": g["browser"], "profile": g["profile"], "profile_name": profile}
+            say(f"  {stores}: {shop} in {label}, profile {profile} (purchase account {name}).")
+        else:
+            chosen[name] = {"browser": g["browser"]}
+            say(f"  {stores}: {shop} " + ("in the bot's own Chrome" if not g["browser"] else "not signed in yet, nothing is bought")
+                + f" (purchase account {name}).")
+    cfg["account_browsers"] = chosen
+    write_config(cfg, root)
+    return 0
+
+
+def save_key(root=ROOT, env=os.environ):
+    """The key of the extension in SPH_BROWSER, SPH_PROFILE: SPH_KEY."""
+    browser, profile, key = (str(env.get(k) or "").strip() for k in ("SPH_BROWSER", "SPH_PROFILE", "SPH_KEY"))
+    key = key.split("=", 1)[-1].strip()  # copied as PLAYWRIGHT_MCP_EXTENSION_TOKEN=...
+    if browser not in normal_browser.BROWSERS or not profile or not re.fullmatch(r"[A-Za-z0-9_-]{20,200}", key):
+        raise SystemExit("This is not the key of the extension.")
+    cfg = read_config(root)
+    cfg["browser_keys"] = {**(cfg.get("browser_keys") or {}), normal_browser.place(browser, profile): key}
     write_config(cfg, root)
     return 0
 
@@ -225,7 +297,8 @@ def sign_in_shop(session, shop, say=print, minutes=SIGN_IN_MINUTES):
 def sign_in(root=ROOT, http=requests, session_cls=BrowserSession, say=print, minutes=SIGN_IN_MINUTES, only=""):
     """Every purchase account of the web app (or only this one), each where a person said it is signed in, else in its
     own bot Chrome profile. The bot's Chrome, or its tab in a person's profile, closes by itself."""
-    accounts = [a for a in info(root, http)["accounts"] if not only or a["name"] == only]
+    accounts = [a for a in info(root, http)["accounts"]
+                if (a["name"] == only if only else a["browser"] != normal_browser.NONE)]
     if not accounts:
         say("  The app has no purchase account for US stores yet. Add one in Store Settings, Auto Purchasing.")
         return NOT_SIGNED_IN
@@ -263,8 +336,10 @@ def main(argv=None):
     if args == ["browsers"]:
         print("RESULT " + json.dumps(browsers()))
         return 0
-    if args == ["use-browser"]:
-        return use_browser()
+    if len(args) == 2 and args[0] == "use-places":
+        return use_places(args[1])
+    if args == ["save-key"]:
+        return save_key()
     if args == ["sign-in"]:
         return sign_in(only=str(os.environ.get("SPH_BUY_ACCOUNT") or "").strip())
     raise SystemExit(__doc__)

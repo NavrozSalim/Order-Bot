@@ -286,15 +286,17 @@ chosen has no list in the app and buys for every US store that no other laptop w
 up by hand (`run_agent.bat`) work as before.
 
 1. In the app, open a US store on the Orders page, click **Buying laptops**, **Add laptop**, give it a name and its stores,
-   then **Download setup**. Choose the purchase account of each store first (Store Settings, Auto Purchasing).
+   then **Download setup**.
 2. On the laptop, double-click the file. It installs Python, the libraries and Chrome when they are missing.
 3. Type the last 4 digits of the card of each store, and the names on your own saved Amazon and eBay addresses.
 4. Pick the SoftEther connection (IP) of this laptop, or "No VPN: this laptop's own internet". Add the connection in
    SoftEther VPN Client before the setup.
-5. For each purchase account, say where it is signed in on this laptop: **Chrome**, **Edge**, or nowhere yet. With Chrome
-   or Edge, pick the profile, add Microsoft's Playwright Extension to it and copy its key into the setup window (both
-   once per profile). With "nowhere yet" the bot's own Chrome opens empty: sign in there once. Setup then looks whether
-   the account is signed in, and offers to open it again or to choose another profile when it is not.
+5. One window lists the stores. For each store, pick where its purchase account is signed in on this laptop: a **Chrome**
+   or **Edge** profile, the bot's own Chrome (it opens empty: sign in there once), or "Nowhere yet", then nothing is
+   bought for it. For each profile you picked, add Microsoft's Playwright Extension to it and copy its key into the setup
+   window (both once per profile). Setup then looks whether every account is signed in, and offers to open it again or to
+   choose another place when it is not. Purchase accounts in the app are not needed first: stores with the same profile
+   have one login, and each login gets its own account in the app (`AMH Amazon`) when it shares one with other stores.
 
 - **IP:** the bot checks it before every order and connects it again when it is off. On another IP it buys nothing and
   the order says so. Setup warns when a fetch bot or listing bot is on the same laptop: they would change the IP under
@@ -321,10 +323,10 @@ up by hand (`run_agent.bat`) work as before.
   only for buying. It is only in `agent.json` on the laptop (`browser_keys`; the choice is in `account_browsers`, by the
   account's name in the app). "Rotate token" on the extension's page makes it invalid. When the profile, the extension
   or the key is gone, nothing is bought and the order says so: run **US order bot settings** again.
-- Setup stops when a purchase account of this laptop is also the one of another buying laptop, unless the person says it
-  really is the same login: the stores were not given their own account in the app.
+- When an account of this laptop is also the one of another buying laptop, a store in a browser profile gets an account of
+  its own. For the bot's own Chrome, setup asks first whether it is the same login.
 - **Two groups of stores on one laptop**, for example one in Chrome and the other in Edge: one laptop in the app with the
-  stores of both (Change stores), not two. Setup asks for each purchase account which browser and profile it is in. The
+  stores of both (Change stores), not two. Setup asks for each store which browser and profile it buys in. The
   orders are bought one after the other, all on the one IP of that laptop.
 - Two laptops never share a store. The setup file of another buying laptop is noticed: setup asks before it changes which
   laptop this one is. Setup asks to close a `run_agent.bat` window, and never closes it itself.

@@ -260,8 +260,8 @@ class BrowserSession:
         try:
             own = normal_browser.choice(a.name)
             if own:
-                self.window = normal_browser.BROWSERS[own["browser"]][0]
                 self.context = normal_browser.connect(self._pw, own).contexts[0]
+                self.window = normal_browser.BROWSERS[own["browser"]][0]
                 self.own_profile = True
                 return self
             port = 0 if not a.debug_port else next((p for p in (a.debug_port, profile_port(a)) if _port_up(p)), 0)

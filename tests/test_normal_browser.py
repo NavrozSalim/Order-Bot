@@ -9,6 +9,7 @@ import buyer_setup as bs
 import core.browser as cb
 from core import normal_browser as nb
 from core.errors import BrowserStartError
+from tests.test_agent import Resp
 from tests.test_buying_laptop import App, cfg
 
 KEY = "k3y_" + "A-b" * 13
@@ -95,31 +96,168 @@ def test_an_extension_is_also_seen_in_the_settings_but_not_after_it_was_removed(
         assert nb.has_extension(tmp_path) is there
 
 
-def use(tmp_path, env, account="US Amazon", browser="msedge", profile="Profile 2", key=""):
-    return bs.use_browser(tmp_path, {**env, "SPH_BUY_ACCOUNT": account, "SPH_BROWSER": browser, "SPH_PROFILE": profile,
-                                     "SPH_KEY": key})
+def add_chrome(tmp_path, env):
+    """Chrome with one profile that has the extension."""
+    exe = tmp_path / "pf" / "Google" / "Chrome" / "Application" / "chrome.exe"
+    exe.parent.mkdir(parents=True)
+    exe.write_text("x")
+    (nb.user_data("chrome", env) / "Default" / "Extensions" / nb.EXTENSION_ID).mkdir(parents=True)
 
 
-def test_the_choice_and_the_key_are_kept(tmp_path, capsys):
+def needs(**accounts):
+    """AMH_ETSY="Amazon US" -> what the app says about that store. "a/b": the accounts for Amazon and eBay."""
+    return [{"store": store.replace("_", "-"), "vendor": vendor, "account": name}
+            for store, names in accounts.items() for vendor, name in zip(("amazon", "ebay"), names.split("/"))]
+
+
+class Shops(App):
+    """The app's buy-setup page: gives every login it is sent the account named after its first store."""
+
+    def __init__(self, rows, also_on="", status=200):
+        super().__init__()
+        self.rows, self.also_on, self.sent, self.post_status = rows, also_on, [], status
+
+    def get(self, url, headers=None, **k):
+        self.data = self.answer()
+        return super().get(url, headers, **k)
+
+    def answer(self):
+        names = {(n["account"], n["vendor"]) for n in self.rows if n["account"]}
+        return {"stores": list(dict.fromkeys(n["store"] for n in self.rows)), "needs": [dict(n) for n in self.rows],
+                "accounts": [{"name": a, "vendor": v, "email": "", "also_on": self.also_on,
+                              "stores": [n["store"] for n in self.rows if n["account"] == a]} for a, v in sorted(names)]}
+
+    def post(self, url, headers=None, json=None, **k):
+        assert url.endswith("/ingest/order-bot/buy-setup/") and headers == {"Authorization": "Bearer tok"}
+        self.sent += json["logins"]
+        if self.post_status != 200:
+            return Resp({"error": "The stores have changed."}, status=self.post_status)
+        for login in json["logins"]:
+            name = login["stores"][0].replace("-ETSY", "") + {"amazon": " Amazon", "ebay": " eBay"}[login["vendor"]]
+            for n in self.rows:
+                if n["store"] in login["stores"] and n["vendor"] == login["vendor"]:
+                    n["account"] = name
+        self.also_on = ""
+        return Resp(self.answer())
+
+
+CHROME, EDGE, OWN, NOWHERE = ("chrome", "Default"), ("msedge", "Profile 2"), ("", ""), ("none", "")
+
+
+def places(tmp_path, env, app, picked, separate=False):
+    """picked: {"AMH": place, "AMH/ebay": place}; without a shop: every shop of that store."""
+    rows = []
+    for n in app.rows:
+        browser, profile = picked.get(f"{n['store']}/{n['vendor']}") or picked[n["store"]]
+        rows.append({"store": n["store"], "vendor": n["vendor"], "browser": browser, "profile": profile})
+    path, said = tmp_path / "places.new.json", []
+    path.write_text(json.dumps({"rows": rows, "separate": separate}), encoding="utf-8-sig")
+    try:
+        assert bs.use_places(path, tmp_path, app, env, said.append) == 0
+    finally:
+        assert not path.exists()
+    return {name: (c["browser"], c.get("profile", "")) for name, c in cfg(tmp_path)["account_browsers"].items()}, said
+
+
+def key(tmp_path, place, value):
+    return bs.save_key(tmp_path, {"SPH_BROWSER": place[0], "SPH_PROFILE": place[1], "SPH_KEY": value})
+
+
+def test_stores_that_shared_one_account_get_one_per_login(tmp_path):
+    """All six stores have the account Amazon US in the app; AMH is signed in in Chrome, the other brands in Edge."""
     env = laptop(tmp_path)
-    use(tmp_path, env, key=f"PLAYWRIGHT_MCP_EXTENSION_TOKEN={KEY}")     # as the copy button gives it
-    use(tmp_path, env, account="US eBay")                               # the same profile: no second key
-    assert nb.choice("US Amazon", tmp_path)["key"] == nb.choice("US eBay", tmp_path)["key"] == KEY
-    assert cfg(tmp_path)["token"] == "tok" and KEY not in capsys.readouterr().out
-    use(tmp_path, env, browser="", profile="")
-    assert nb.choice("US Amazon", tmp_path) is None and nb.choice("US eBay", tmp_path)
-    accounts = {a["name"]: a for a in bs.info(tmp_path, App())["accounts"]}
-    assert (accounts["US Amazon"]["asked"], accounts["US Amazon"]["browser"]) == (True, "")
-    assert (accounts["US eBay"]["browser"], accounts["US eBay"]["profile"]) == ("msedge", "Profile 2")
-    assert KEY not in json.dumps(accounts)
+    add_chrome(tmp_path, env)
+    app = Shops(needs(**{s: "Amazon US" for s in ("AHJ_ETSY", "AMH", "AMH_ETSY", "AUL_ETSY", "SSL", "SSL_ETSY")}))
+    picked = {"AMH": CHROME, "AMH-ETSY": CHROME, **{s: EDGE for s in ("AHJ-ETSY", "AUL-ETSY", "SSL", "SSL-ETSY")}}
+    got, said = places(tmp_path, env, app, picked)
+    assert got == {"AHJ Amazon": EDGE, "AMH Amazon": CHROME}
+    assert app.sent == [{"vendor": "amazon", "stores": ["AHJ-ETSY", "AUL-ETSY", "SSL", "SSL-ETSY"]},
+                        {"vendor": "amazon", "stores": ["AMH", "AMH-ETSY"]}]
+    assert "  AMH, AMH-ETSY: Amazon in Chrome, profile Default (purchase account AMH Amazon)." in said
+    assert cfg(tmp_path)["token"] == "tok"
+    info = bs.info(tmp_path, app_now := App(app.answer()))
+    assert {n["store"]: (n["browser"], n["profile"]) for n in info["needs"]} == picked
+    assert all(n["asked"] and n["shop"] == "Amazon" for n in info["needs"]) and app_now.asked
+    # The settings again with the same answers: the app is asked for nothing.
+    app.sent.clear()
+    assert places(tmp_path, env, app, picked)[0] == got and app.sent == []
 
 
-def test_a_wrong_key_or_profile_changes_nothing(tmp_path):
+def test_one_login_for_all_stores_keeps_the_account(tmp_path):
     env = laptop(tmp_path)
-    for wrong in ({"key": "hello"}, {"profile": "Profile 9"}, {"browser": "chrome"}, {"account": ""}):
-        with pytest.raises(SystemExit):
-            use(tmp_path, env, **wrong)
+    for place in (EDGE, OWN):
+        app = Shops(needs(AMH="Amazon US/eBay US", SSL="Amazon US/eBay US"))
+        got, _ = places(tmp_path, env, app, {"AMH": place, "SSL": place})
+        assert got == {"Amazon US": place, "eBay US": place} and app.sent == []
+
+
+def test_every_profile_and_shop_is_a_login_of_its_own(tmp_path):
+    env = laptop(tmp_path)
+    app = Shops(needs(AMH="Amazon US/eBay US", SSL="Amazon US/", AHJ="Amazon US"))
+    got, said = places(tmp_path, env, app, {"AMH": EDGE, "SSL": ("msedge", "Default"), "SSL/ebay": NOWHERE, "AHJ": OWN})
+    assert got == {"AMH Amazon": EDGE, "eBay US": EDGE, "SSL Amazon": ("msedge", "Default"), "SSL eBay": NOWHERE,
+                   "Amazon US": OWN}
+    assert "  SSL: eBay not signed in yet, nothing is bought (purchase account SSL eBay)." in said
+    assert "  AHJ: Amazon in the bot's own Chrome (purchase account Amazon US)." in said
+
+
+def test_accounts_that_were_apart_and_have_one_login_become_one(tmp_path):
+    app = Shops(needs(AMH="AMH Amazon", SSL="SSL Amazon"))
+    got, _ = places(tmp_path, laptop(tmp_path), app, {"AMH": EDGE, "SSL": EDGE})
+    assert got == {"AMH Amazon": EDGE} and app.sent == [{"vendor": "amazon", "stores": ["AMH", "SSL"]}]
+
+
+def test_an_account_that_another_laptop_has_too(tmp_path):
+    env = laptop(tmp_path)
+    for place, separate, sent in ((EDGE, False, 1), (OWN, False, 0), (OWN, True, 1)):
+        app = Shops(needs(AMH="Amazon US"), also_on="US")
+        got, _ = places(tmp_path, env, app, {"AMH": place}, separate)
+        assert len(app.sent) == sent and got == {"AMH Amazon" if sent else "Amazon US": place}
+
+
+def test_nothing_is_kept_when_the_stores_cannot_be_saved(tmp_path):
+    env = laptop(tmp_path)
+    old = Shops(needs(AMH="Amazon US"))
+    old.answer = lambda: {"stores": ["AMH"], "accounts": []}
+    changed = Shops(needs(AMH="Amazon US"))
+    changed.answer = lambda: Shops(needs(SSL="Amazon US")).answer()
+    two = Shops(needs(AMH="Amazon US", SSL="Amazon US"))
+    refused = Shops(needs(AMH="Amazon US", SSL="Amazon US"), status=400)
+    stuck = Shops(needs(AMH="Amazon US", SSL="Amazon US"))
+    stuck.post = lambda *a, **k: Resp(stuck.answer())       # the app gave both logins the same account
+    gone = {"AMH": EDGE, "SSL": ("msedge", "Profile 9")}
+    for app, picked, why in ((old, {"AMH": EDGE}, "update the Main server"), (changed, {"AMH": EDGE}, "have changed"),
+                             (two, gone, "no longer on this laptop"), (refused, {"AMH": EDGE, "SSL": OWN}, "have changed"),
+                             (stuck, {"AMH": EDGE, "SSL": ("msedge", "Default")}, "purchase account of their own")):
+        with pytest.raises(SystemExit, match=why):
+            places(tmp_path, env, app, picked)
     assert "account_browsers" not in cfg(tmp_path)
+
+
+def test_the_key_is_kept_and_never_shown(tmp_path, capsys):
+    env = laptop(tmp_path, **chosen(key=""))
+    key(tmp_path, EDGE, f"PLAYWRIGHT_MCP_EXTENSION_TOKEN={KEY}")    # as the copy button gives it
+    assert nb.choice("US Amazon", tmp_path)["key"] == KEY and cfg(tmp_path)["token"] == "tok"
+    assert KEY not in capsys.readouterr().out + json.dumps(bs.info(tmp_path, App())) + json.dumps(bs.browsers(tmp_path, env))
+    for place, value in ((EDGE, "hello"), (("firefox", "x"), KEY), (("msedge", ""), KEY)):
+        with pytest.raises(SystemExit):
+            key(tmp_path, place, value)
+    assert cfg(tmp_path)["browser_keys"] == {"msedge/Profile 2": KEY}
+
+
+def test_nothing_is_opened_for_an_account_that_is_signed_in_nowhere(tmp_path):
+    laptop(tmp_path, account_browsers={"US Amazon": {"browser": "none"}, "US eBay": {"browser": ""}})
+    pw = Playwright()
+    with pytest.raises(BrowserStartError, match="US Amazon is not signed in on this laptop yet.*US order bot settings"):
+        nb.connect(pw, nb.choice("US Amazon", tmp_path))
+    assert not pw.asked and nb.choice("US eBay", tmp_path) is None
+    opened = []
+
+    def session(account):
+        opened.append(account.name)
+        raise BrowserStartError("x")
+    bs.sign_in(tmp_path, App(), session, lambda text: None, 1)
+    assert opened == ["US eBay"]
 
 
 # ---------------------------------------------------------------- the connection
@@ -136,12 +274,10 @@ def test_the_bot_connects_to_that_profile_with_its_key(tmp_path):
 
 def test_two_groups_of_stores_on_one_laptop_each_use_their_own_browser(tmp_path):
     env = laptop(tmp_path)
-    chrome = tmp_path / "pf" / "Google" / "Chrome" / "Application" / "chrome.exe"
-    chrome.parent.mkdir(parents=True)
-    chrome.write_text("x")
-    (nb.user_data("chrome", env) / "Default" / "Extensions" / nb.EXTENSION_ID).mkdir(parents=True)
-    use(tmp_path, env, account="AMH Amazon", browser="chrome", profile="Default", key="c" * 43)
-    use(tmp_path, env, account="SSL Amazon", key="e" * 43)
+    add_chrome(tmp_path, env)
+    places(tmp_path, env, Shops(needs(AMH="Amazon US", SSL="Amazon US")), {"AMH": CHROME, "SSL": EDGE})
+    key(tmp_path, CHROME, "c" * 43)
+    key(tmp_path, EDGE, "e" * 43)
     pw = Playwright()
     for account in ("AMH Amazon", "SSL Amazon", "AMH Amazon"):
         nb.connect(pw, nb.choice(account, tmp_path), lambda text: None, running=lambda b: True, env=env)
@@ -266,7 +402,8 @@ def test_setup_window_and_python_agree():
     text = (Path(bs.__file__).parent / "setup" / "buyer.ps1").read_text(encoding="utf-8")
     for name in ("SPH_BUY_ACCOUNT", "SPH_BROWSER", "SPH_PROFILE", "SPH_KEY"):
         assert f"$env:{name}" in text
-    for command in ("'browsers'", "'use-browser'"):
+    for command in ("'browsers'", "'save-key'"):
         assert f"Invoke-Step 'buyer_setup.py' {command}" in text
+    assert "buyer_setup.py use-places $file" in text and f"browser = '{nb.NONE}'" in text
     assert f"$result -eq {bs.NOT_CONNECTED}" in text and "playwright>=1.66.1" in text
     assert "1.66" not in (Path(bs.__file__).parent / "requirements.txt").read_text(encoding="utf-8")  # AU stays as it is
