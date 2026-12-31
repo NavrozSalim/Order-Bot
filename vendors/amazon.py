@@ -31,6 +31,7 @@ class Amazon(Vendor):
     # The next customer is typed over an address the bot typed for an earlier one (typed_addresses.py).
     reuses_typed = True
     _no_address_list = False
+    _elsewhere = 0   # items Amazon counts at the top of the page that are not in its cart (clear_cart)
     stock_selectors = ["#availability", "#availabilityInsideBuyBox_feature_div", "#outOfStock"]
     price_selectors = ["#corePrice_feature_div .a-offscreen", "#corePriceDisplay_desktop_feature_div .a-offscreen",
                        "#apex_desktop .a-price .a-offscreen", "#price_inside_buybox", "#priceblock_ourprice"]
@@ -78,10 +79,40 @@ class Amazon(Vendor):
         if self.challenge(page):   # a check page came instead of the cart: not an empty cart
             self.guard(page)
             super().clear_cart(page)
-        count = _cart_count(page)
+        self._elsewhere = 0
+        count, holds = _cart_count(page), ""
+        if count and self.region == "us":
+            count, holds = self.remove_what_is_left(page, count)
         if count:
             raise VendorError(f"Amazon's cart still holds {count} item(s) after emptying it; nothing added or bought "
-                              "(empty the purchase account's cart by hand)")
+                              f"(empty the purchase account's cart by hand){holds}")
+
+    def remove_what_is_left(self, page, count):
+        """Amazon counts items, but the cart page has no Delete button the bot knows: it is drawn late, or another way for
+        this account. The page's own controls are looked at (_CART_JS). Returns (items left, what the cart shows)."""
+        cart = {}
+        for _ in range(CART_ITEMS_REMOVED):
+            cart = _wait_for_cart(page)
+            if not cart.get("remove"):
+                break
+            log.info("      cart: %d item(s) left, click %r", count, cart["remove"])
+            click_loc(page, page.locator("[data-sellerpilot-remove]").first)
+            settle(page, 1500)
+            goto(page, self.cart_url)
+            settle(page)
+            self.guard(page)
+            count = _cart_count(page)
+            if not count:
+                return 0, ""
+        if cart.get("empty"):
+            # Amazon Fresh, Whole Foods and the like have a cart of their own, which is counted at the top too. It has its
+            # own checkout. cart_to_checkout only goes on when Amazon's cart shows exactly this order's items.
+            log.info("      Amazon counts %d item(s) at the top of the page, but its cart page says the cart is empty: "
+                     "they are in another cart of this account. The order goes on", count)
+            self._elsewhere = count
+            return 0, ""
+        log.info("      cart page: %s; %s", cart.get("drawn") or "not read", page_buttons(page))
+        return count, f"; in the cart: {', '.join(cart['items'])}" if cart.get("items") else ""
 
     def fill_shipping(self, page, line):
         self.cart_to_checkout(page, line)
@@ -162,6 +193,9 @@ class Amazon(Vendor):
             if self.human_waited and not in_checkout(page):
                 continue   # the page after the check is not always the cart
             if not in_checkout(page):
+                if self._elsewhere and not ITEM_COUNT_RE.search(body_text(page)):
+                    raise VendorError("Amazon's cart does not say how many items it holds, and this account has "
+                                      f"{self._elsewhere} item(s) in another cart; not ordered")
                 self.check_item_count(page, line, "cart")
                 try:
                     click_required(page, PROCEED_TO_CHECKOUT, "Proceed to checkout")
@@ -959,6 +993,60 @@ def _cart_count(page):
         return 0
     m = re.search(r"\d+", text or "")
     return int(m.group(0)) if m else 0
+
+
+CART_ITEMS_REMOVED = 25   # at most, in remove_what_is_left
+CART_WAIT_S = 8
+
+# The cart as the page draws it. The first control that removes an item of the cart is marked with
+# data-sellerpilot-remove; items under "Saved for later" are not touched.
+_CART_JS = r"""() => {
+  const vis = e => { const r = e.getBoundingClientRect(), s = getComputedStyle(e);
+    return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none'; };
+  const said = e => (e.getAttribute('aria-label') || e.value || e.title || e.innerText || '').trim().replace(/\s+/g, ' ');
+  const saved = e => !!e.closest('[id*="saved" i], [data-name*="saved" i], [data-itemtype="saved"]');
+  const sketch = e => e.tagName.toLowerCase() + ['name', 'type', 'aria-label', 'data-action', 'class']
+    .map(a => e.getAttribute(a) ? ` ${a}=${e.getAttribute(a).slice(0, 60)}` : '').join('');
+  const parts = [...document.querySelectorAll('#sc-active-cart, #activeCartViewForm, [data-name="Active Items"], ' +
+    '[data-itemtype="active"], [id*="active-cart" i]')].filter(e => !saved(e));
+  document.querySelectorAll('[data-sellerpilot-remove]').forEach(e => e.removeAttribute('data-sellerpilot-remove'));
+  const places = parts.length ? parts : [...document.querySelectorAll('[data-asin]')];   // a page built another way
+  const inParts = sel => [...new Set(places.flatMap(p => [...p.querySelectorAll(sel)]))]
+    .filter(e => !saved(e) && vis(e));
+  const extra = /^\w+ (?:this )?(?:gift (?:options?|message|wrap(?:ping)?|receipt)|coupon|promo(?:tion)?)(?: code)?$/i;   // not the item
+  const removes = e => !e.disabled && !extra.test(said(e)) && (
+    /^(delete|remove|eliminar|borrar|quitar)\b/i.test(said(e)) || /^submit\.delete/.test(e.name || '') ||
+    /^delete/.test(e.dataset.action || '') || (parts.length > 0 && !!e.querySelector('[class*="trash" i]')));
+  const control = inParts('button, input, a, [role=button], span[data-action^="delete"]').find(removes);
+  if (control) control.setAttribute('data-sellerpilot-remove', '1');
+  const rows = parts.length ? [...new Set([...parts, ...inParts('[data-asin]')])].filter(e => e.dataset.asin && vis(e)) : [];
+  const items = [...new Set(rows.map(e => {
+    const t = e.querySelector('.sc-product-title, .a-truncate-full, a[href*="/dp/"], a[href*="/gp/product/"]');
+    return e.dataset.asin + ' ' + ((t && t.textContent) || '').trim().replace(/\s+/g, ' ').slice(0, 50); }))];
+  const text = document.body.innerText;
+  return {
+    remove: control ? (said(control) || control.name || control.dataset.action || 'trash').slice(0, 80) : '',
+    empty: !control && !rows.length && !/subtotal\s*\(/i.test(text) &&
+      /your (?:amazon |shopping )*(?:cart|basket) is empty/i.test(text),
+    items: items.slice(0, 5),
+    // For the bot's window: how the page is built, without texts or hidden values.
+    drawn: [...new Set([...document.querySelectorAll('[id*="cart" i]')].filter(vis).map(e => '#' + e.id))].slice(0, 12)
+      .concat(inParts('button, input, select, [role=button], [data-action]').slice(0, 12).map(sketch)).join(' | ').slice(0, 1500),
+  };
+}"""
+
+
+def _wait_for_cart(page):
+    """What _CART_JS reads, once the cart is drawn: a control to remove an item, or "your cart is empty"."""
+    cart, end = {}, time.time() + CART_WAIT_S
+    while True:
+        try:
+            cart = page.evaluate(_CART_JS) or {}
+        except Exception:
+            pass   # the page is still loading
+        if cart.get("remove") or cart.get("empty") or time.time() >= end:
+            return cart
+        page.wait_for_timeout(500)
 
 
 def _delivery_groups(page, today):
