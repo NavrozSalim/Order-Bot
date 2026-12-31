@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "OrderHarvest — Etsy Order CSV Exporter",
-  "version": "1.5.0",
+  "version": "1.5.1",
   "description": "Extract orders from Etsy Seller Manager (current page or multiple pages) and export them cleanly to CSV.",
   "permissions": [
     "activeTab",

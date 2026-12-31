@@ -556,32 +556,33 @@
     return '';
   }
 
+  // "today", "tomorrow", "yesterday" or "in 2 days" as a day in New York, whatever the clock of the laptop: these are US shops.
+  function newYorkDay(words) {
+    const w = words.toLowerCase();
+    const days = w === 'today' ? 0 : w === 'tomorrow' ? 1 : w === 'yesterday' ? -1 : parseInt(w.replace(/\D+/g, ''), 10);
+    const d = new Date(`${new Date().toLocaleDateString('sv-SE', { timeZone: 'America/New_York' })}T00:00:00Z`);
+    d.setUTCDate(d.getUTCDate() + days);
+    return d.toISOString().slice(0, 10);
+  }
+
+  // "Ship by Jan 4, 2027 Ordered Jan 1, 2027" -> "Jan 4, 2027", "Ship today" -> that day; the "Ordered" day is never taken.
   function extractShipByFromLines(lines, card) {
     const explicit = cleanText(
       card.querySelector('[data-test-id="ship-by-date"], .ship-by-date, [data-test-id*="ship-by"]')
-    ).replace(/^(?:Ship|Dispatch)\s+by\s*:?\s*/i, '');
-    if (explicit && !/^(?:date|dates|sort)$/i.test(explicit)) {
-      return resolveRelativeDate(explicit);
-    }
+    ).replace(/^(?:Ship|Dispatch)\s+(?:by\b)?\s*:?\s*/i, '');
+    const said = (explicit ? [`Ship by ${explicit}`, ...lines] : lines).map((line) =>
+      line.replace(/\bOrdered\b(?:(?!\b(?:Ship|Dispatch)\b).)*/i, ' ').trim()
+    );
 
     const datePattern =
       /(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.?\s+\d{1,2}(?:,?\s+\d{4})?|\d{1,2}\s+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.?(?:,?\s+\d{4})?|\d{4}-\d{2}-\d{2}|\d{1,2}\/\d{1,2}\/\d{2,4}/i;
-
-    for (const line of lines) {
-      if (!/(?:Ship|Dispatch)\s+by\b/i.test(line)) continue;
-      if (/^(?:Sort\s+by\s+)?(?:Ship|Dispatch)\s+by\s+dates?$/i.test(line)) continue;
-
-      const m = line.match(datePattern);
+    for (const line of said) {
+      const m = (line.split(/(?:Ship|Dispatch)\s+by\b/i)[1] || '').match(datePattern);
       if (m) return m[0];
-
-      const remainder = line
-        .replace(/^.*?(?:Ship|Dispatch)\s+by\s*:?\s*/i, '')
-        .replace(/^(?:on|before)\s+/i, '')
-        .trim();
-
-      if (/^(?:today|tomorrow|yesterday|in\s+\d+\s+days?)$/i.test(remainder)) {
-        return resolveRelativeDate(remainder);
-      }
+    }
+    for (const line of said) {
+      const m = line.match(/^(?:Ship|Dispatch)\s+(?:by\s*:?\s*)?(today|tomorrow|yesterday|in\s+\d+\s+days?)\b/i);
+      if (m) return newYorkDay(m[1]);
     }
     return '';
   }

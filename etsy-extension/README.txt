@@ -18,6 +18,10 @@ ROMAN URDU INSTALLATION GUIDE (Urdu)
 6. Chrome toolbar mein OrderHarvest extension par click karein aur "Extract Orders & Download CSV" dabayein — aapki CSV file download ho jayegi!
 
 
+VERSION 1.5.1 (SellerPilot)
+- "Ship today" and "Ship tomorrow" are read too. Before, such an order was saved without its Ship by day. The day is the
+  one in New York, whatever the clock of the computer.
+
 VERSION 1.5.0 (SellerPilot)
 - The button saves the open orders of the New tab that were placed today or in the 2 days before. It looks at every page of
   the list, but opens only the orders that go in the file.
