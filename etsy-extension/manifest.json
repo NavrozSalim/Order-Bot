@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "OrderHarvest — Etsy Order CSV Exporter",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "description": "Extract orders from Etsy Seller Manager (current page or multiple pages) and export them cleanly to CSV.",
   "permissions": [
     "activeTab",
@@ -30,6 +30,16 @@
     "service_worker": "background.js"
   },
   "content_scripts": [
+    {
+      "matches": [
+        "https://www.etsy.com/your/orders*",
+        "https://www.etsy.com/your/shops/*/orders*"
+      ],
+      "js": [
+        "fetch-options.js"
+      ],
+      "run_at": "document_start"
+    },
     {
       "matches": [
         "https://www.etsy.com/your/orders*",

@@ -256,23 +256,23 @@ laptop awake and unlocked) and **<account> Reverb sign-in** (opens Reverb in tha
   sends the file to the app (`core/reverb_portal.py`). The file has only the orders that wait for shipment. The page with
   all orders is not used: for a shop with many orders Reverb only emails that file. It runs only when someone clicks Fetch.
 - **Etsy:** Etsy gives no orders file, so the extension in `etsy-extension` reads `etsy.com/your/orders/sold`, opens the
-  orders that lack details one after the other, and saves the open ones as a CSV. The bot presses its button and reads
-  the line next to it (`core/etsy_portal.py`). An order without a full address, SKU or price is left out, and the
+  orders that lack details one after the other, and saves them as a CSV. The bot presses Etsy's **New** tab, then the
+  extension's button, and reads the line next to it (`core/etsy_portal.py`). An order without a full address, SKU or price is left out, and the
   Orders page names it. After a change to the extension's files, click its reload arrow on chrome://extensions once:
   Chrome keeps the version it has loaded, also when its windows are closed and it runs on in the background.
-- **Orders that are not open (Etsy only):** the bot then opens Etsy's Completed tab and presses the same button there: it
-  saves the shipped and canceled orders placed in the last 2 days, in the same file. The app adds the ones it does not
-  have: shipped orders of the last 2 days, and of today and yesterday every order whatever its
-  status. It never buys them by itself. When the Completed tab cannot be read, the open orders are sent anyway and the
-  Orders page says so.
+- **Which Etsy orders:** only open orders of the New tab, placed today or in the 2 days before (the store's own day), that
+  the app does not have yet. The app sends the first day and the numbers of its orders with the job; the bot puts them at
+  the end of the page's address (`#sellerpilot_2026-12-29_4200000001`), and the extension opens no other order
+  (`fetch-options.js`). The Completed tab is not read. An older New order that the app does not have is not added; the
+  Orders page names it. An extension before 1.5.0 still opens every New order: the app then takes only the ones above, and
+  asks for the reload arrow. When the New tab is not found, the tab that Etsy opened is read and the Orders page says so.
 - **Which Chrome:** the laptop's normal Chrome, in a new window that the bot closes again (`core/own_chrome.py`). It
   presses the page's buttons by name through Windows UI Automation. A copy of the profile does not work: since Chrome
   136 a separate Chrome folder cannot read the normal one's sign-ins. Chrome's setting "Ask where to save each file"
   must be off.
 - **Sign-in page, "are you human", "please wait":** the bot beeps and waits for a person (`human_wait_minutes`). It
   never solves a check or types a password. On Etsy also when it comes while the orders are read: the window stays open,
-  and when the person is done the bot reads the orders from the start. On the Completed tab it waits 3 minutes at most,
-  then the open orders are sent without the others.
+  and when the person is done the bot reads the orders from the start.
 - **Wrong shop:** the first sign-in is remembered in `shop.json`; another shop stops the fetch. The app also refuses a
   file whose orders belong to another store.
 - **Updates:** the app hands out the newest `main` of this repo. The laptop looks every minute, never during a job, and

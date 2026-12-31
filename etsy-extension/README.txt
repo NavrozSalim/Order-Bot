@@ -18,6 +18,14 @@ ROMAN URDU INSTALLATION GUIDE (Urdu)
 6. Chrome toolbar mein OrderHarvest extension par click karein aur "Extract Orders & Download CSV" dabayein — aapki CSV file download ho jayegi!
 
 
+VERSION 1.5.0 (SellerPilot)
+- The button saves the open orders of the New tab that were placed today or in the 2 days before. It looks at every page of
+  the list, but opens only the orders that go in the file.
+- The fetch bot also says since which day and which orders SellerPilot has already: those are not opened.
+- An older order that SellerPilot does not have yet is named in the line next to the button, not saved.
+- The button no longer works on the Completed tab.
+- Chrome keeps the old version until you open chrome://extensions and click the round reload arrow of this extension.
+
 VERSION 1.4.0 (SellerPilot)
 - With only one order on the page the whole page was taken for that order: Etsy's search panel opened and the order was
   not saved. The order's box now ends where the page's menu, tabs and search box begin, and only a link or button of the

@@ -1,23 +1,21 @@
-"""Fetch on a fetch laptop: the shop's open Etsy orders, with the owner's Chrome extension.
+"""Fetch on a fetch laptop: the shop's new Etsy orders of the last days, with the owner's Chrome extension.
 
 Etsy gives this shop no orders file, so the extension in ``etsy-extension`` reads the orders page
 (https://www.etsy.com/your/orders/sold) and saves a CSV in Downloads. The bot opens that page in the laptop's normal
-Chrome (``own_chrome.py``), presses the extension's button by its name, reads the line next to it until it is done,
-and takes the file.
+Chrome (``own_chrome.py``), presses Etsy's New tab and then the extension's button, both by their names, reads the line
+next to the button until it is done, and takes the file. Etsy's other tabs are never read.
+
+The web app sends the first day to fetch and the numbers of the orders it has already (``wanted``). They go to the
+extension at the end of the page's address, and it opens only the orders that are newer and not known. The app holds to
+the same rule when the file comes, for an extension that is older than 1.5.0 and saves every open order.
 
 The extension is loaded once by hand in the Chrome profile that is signed in to Etsy; Chrome does not let a program do
 that. The bot never types a password and never solves a captcha: it beeps, tells the web app and waits for the person, with
 the Chrome window open. When the person is done it reads the orders from the start: the ones it opened under the check can
 be missing.
-
-After the open orders the bot opens the Completed tab, where the same button saves the shipped and canceled orders of the
-last 2 days. The web app adds those it does not have yet and never buys them by itself. This second step is extra: whatever
-goes wrong there, the open orders are still sent, and a person gets only a few minutes there.
 """
-import csv
 import functools
 import re
-import shutil
 import time
 from pathlib import Path
 
@@ -28,17 +26,23 @@ from .portal import PortalError
 from .reverb_portal import _address, _wait_for, is_orders_file, laptop_config
 
 ORDERS_URL = "https://www.etsy.com/your/orders/sold"
-SHIPPED_URL = "https://www.etsy.com/your/orders/sold/completed"
 BUTTON = re.compile(r"^\s*SellerPilot: download open orders\s*$", re.I)       # etsy-extension/page-button.js
-SHIPPED_BUTTON = re.compile(r"^\s*SellerPilot: download shipped orders\s*$", re.I)
-ANY_STATUS = "in any status"  # what the extension says there since 1.3.0; before, it left the canceled orders out
-RELOAD = "On the laptop open chrome://extensions and click the reload arrow of OrderHarvest once"
+NEW_TAB = re.compile(r"^\s*New(?:\s*\(?\d[\d,]*\)?)?(?:\s+orders?)?\s*$", re.I)    # "New 12"
+TAB_NAMES = re.compile(r"^\s*(?:all|new|completed)\b", re.I)
+TAB_KINDS = ("tab", "link", "button", "radio")
+LAST_DAYS = "of the last"   # what the extension says since 1.5.0; before, it reads every open order
+OLD_EXTENSION = ("Chrome still has the older orders extension, which opens every New order one after the other. On the "
+                 "laptop open chrome://extensions and click the reload arrow of OrderHarvest once.")
+NO_NEW_TAB = ("The New tab was not found on Etsy's orders page, so the orders were read from the tab that Etsy opened. "
+              "Check that they are all new before you buy them.")
 LINE = re.compile(r"^\s*SellerPilot (ready|working|done|problem): (.*)$", re.I | re.S)
 READY_SECONDS = 45
+TAB_SECONDS = 15            # Etsy draws its tabs a moment after the page
+LIST_SECONDS = 4            # the list changes after New is pressed
 START_SECONDS = 20          # the button answers at once; an older page may need a second press
 READ_MINUTES = 30           # orders are opened one after the other, with pauses
-ASK_TIMES = 3               # for a sign-in or a check, in one Fetch and tab
-SHIPPED_WAIT_MINUTES = 3    # for a person on the Completed tab: the open orders wait for it to be sent
+ASK_TIMES = 3               # for a sign-in or a check, in one Fetch
+KNOWN_ORDERS = 600          # order numbers in the page's address at most (Windows allows 32,000 characters)
 SILENT_MINUTES = 4          # the line next to the button changes with every order
 FILE_COLUMNS = frozenset({"order id", "ship by date", "street address", "zip code", "sku"})
 SIGN_IN_PARTS = ("/signin", "/sign-in", "/join", "/login")
@@ -60,10 +64,6 @@ class PersonNeeded(PortalError):
         self.problem = PROBLEMS[state]
         super().__init__(f"{self.problem}. Nothing was fetched. Click Fetch again and finish it in the Chrome window that "
                          "opens on the laptop: the bot waits for you there.")
-
-
-class TabNotOpen(PortalError):
-    """The Completed tab cannot be read; the text says why."""
 
 
 def extension_folder(root=ROOT):
@@ -123,10 +123,47 @@ def no_button(view, root=ROOT):
             f"Developer mode, click Load unpacked and choose the folder {extension_folder()}. Then try again.")
 
 
-def open_orders_page(page, root=ROOT):
+def orders_address(wanted=None):
+    """The orders page, with what the web app wants from it for the extension (etsy-extension/fetch-options.js)."""
+    since = str((wanted or {}).get("since") or "")
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", since):
+        return ORDERS_URL
+    known = [k for k in map(str, wanted.get("known") or ()) if re.fullmatch(r"\d{8,12}", k)]
+    return "_".join([f"{ORDERS_URL}#sellerpilot", since, *known[:KNOWN_ORDERS]])
+
+
+def new_tab_in(view):
+    """Etsy's New tab. It shows how many orders it has, which tells it from a "New" label elsewhere on the page."""
+    found = [n for kind in TAB_KINDS for n in view.nodes if n.kind == kind and NEW_TAB.match(n.name)]
+    return next((n for n in found if re.search(r"\d", n.name)), found[0] if found else None)
+
+
+def open_new_orders(page, address, root=ROOT):
+    """Open the orders page on Etsy's New tab. Returns (the extension's button, what to tell the person or '')."""
+    button = open_orders_page(page, address, root)
+    note = "" if LAST_DAYS in line_in(page.look())[1] else OLD_EXTENSION
+    tab, view = _wait_for(page, new_tab_in, TAB_SECONDS, page_state)
+    if page_state(view) in PROBLEMS:
+        raise PersonNeeded(page_state(view))
+    if tab is None:
+        names = dict.fromkeys(f"{n.kind} '{n.name[:40]}'" for n in view.nodes if TAB_NAMES.match(n.name))
+        print(f"[etsy] no New tab found; on the page: {', '.join(list(names)[:12]) or 'no tabs'}", flush=True)
+        return button, " ".join(filter(None, [NO_NEW_TAB, note]))
+    page.press(tab)
+    print("[etsy] New orders opened", flush=True)
+    page.wait_for_timeout(LIST_SECONDS * 1000)
+    button, view = _wait_for(page, button_in, READY_SECONDS, page_state)
+    if page_state(view) in PROBLEMS:
+        raise PersonNeeded(page_state(view))
+    if button is None:
+        raise PortalError(no_button(view, root))
+    return button, note
+
+
+def open_orders_page(page, address=ORDERS_URL, root=ROOT):
     """Open the orders page and return the extension's button."""
     for _ in range(2):
-        page.open(ORDERS_URL)
+        page.open(address)
         button, view = _wait_for(page, button_in, READY_SECONDS, page_state)
         if page_state(view) in PROBLEMS:
             raise PersonNeeded(page_state(view))
@@ -135,7 +172,7 @@ def open_orders_page(page, root=ROOT):
     raise PortalError(no_button(view, root))
 
 
-def person_done(page, needed, minutes=None):
+def person_done(page, needed):
     """Leave the window to the person until the sign-in or the check is done. False when nobody did it in time."""
     words = HUMAN_CHECK.search(page.look().text)
     if words:
@@ -146,7 +183,7 @@ def person_done(page, needed, minutes=None):
         nonlocal clear
         clear = clear + 1 if past_the_problem(page.look()) else 0
         return clear < 2    # a check that loads again after a wrong try is gone for a moment
-    return attention.wait_for_human(page, needed.problem, still_there, minutes)
+    return attention.wait_for_human(page, needed.problem, still_there)
 
 
 def drop_unfinished(page, before, dest_dir):
@@ -156,20 +193,21 @@ def drop_unfinished(page, before, dest_dir):
         path.unlink(missing_ok=True)
 
 
-def read_orders(page, open_tab, dest_dir, minutes=None):
-    """Open a tab (``open_tab()`` gives its button) and save its orders. Returns what ``save_orders`` returns. When Etsy
-    asks for a person, also in the middle, the bot waits for them and then reads from the start."""
+def read_orders(page, address, dest_dir, root=ROOT):
+    """Save the new orders. Returns (path, what the person has to know about them or ''). When Etsy asks for a person, also
+    in the middle, the bot waits for them and then reads from the start."""
     before, needed = page.files(), None
     for _ in range(ASK_TIMES + 1):
         if needed:
-            if not person_done(page, needed, minutes):
+            if not person_done(page, needed):
                 break
             print("[etsy] done on the laptop; the orders are read from the start", flush=True)
         try:
-            button = open_tab()
+            button, note = open_new_orders(page, address, root)
             if needed:
                 drop_unfinished(page, before, dest_dir)
-            return save_orders(page, button, dest_dir)
+            path, said = save_orders(page, button, dest_dir)
+            return path, " ".join(filter(None, [left_out(said), note]))
         except PersonNeeded as e:
             needed = e
     drop_unfinished(page, before, dest_dir)
@@ -221,78 +259,19 @@ def save_orders(page, button, dest_dir):
 
 def left_out(note):
     """The part of the extension's last line that names orders which are not in the file."""
-    found = re.search(r"(?:Left out|Etsy shows) \d.*", note)
+    found = re.search(r"(?:Left out|Placed before|Etsy shows) \d.*", note)
     return found[0] if found else ""
 
 
-def add_rows(path, more):
-    """Put the orders of ``more`` that are not in ``path`` yet at the end of ``path``. Returns how many orders. They come
-    from the Completed tab: one that is called open there was not read well and must not be bought, so it is left out."""
-    with open(path, encoding="utf-8-sig", newline="") as fh:
-        reader = csv.DictReader(fh)
-        columns, rows = reader.fieldnames, list(reader)
-    with open(more, encoding="utf-8-sig", newline="") as fh:
-        known = {row["Order ID"] for row in rows}
-        new = [row for row in csv.DictReader(fh)
-               if row["Order ID"] not in known and (row.get("Status") or "").strip().lower() not in ("", "open")]
-    if new:
-        both = Path(more).with_name("both.csv")
-        with open(both, "w", encoding="utf-8-sig", newline="") as fh:
-            writer = csv.DictWriter(fh, columns, restval="", extrasaction="ignore")
-            writer.writeheader()
-            writer.writerows(rows + new)
-        both.replace(path)  # only a complete file takes the place of the open orders
-    return len({row["Order ID"] for row in new})
-
-
-def add_shipped_orders(page, path, dest_dir):
-    """Add the shipped and canceled orders of the last days to the file. Returns a note for the web app. Never raises, and
-    waits only a short time for a person: the open orders are in the file already."""
-    not_read = "Etsy orders of the last 2 days that are shipped or canceled were not read this time"
-    shipped_dir = Path(dest_dir) / "shipped"
-    older = False
-
-    def open_tab():
-        nonlocal older
-        page.open(SHIPPED_URL)
-        button, view = _wait_for(page, lambda v: v.find(SHIPPED_BUTTON, "button"), READY_SECONDS, page_state)
-        if page_state(view) in PROBLEMS:
-            raise PersonNeeded(page_state(view))
-        if button is None:
-            if button_in(view) is not None:  # Chrome keeps the extension it loaded until it is reloaded by hand
-                raise TabNotOpen(f"Chrome still has the older orders extension. {RELOAD}")
-            raise TabNotOpen("the Completed tab did not open")
-        older = ANY_STATUS not in line_in(view)[1]
-        return button
-
-    try:
-        shipped_dir.mkdir(exist_ok=True)
-        more, note = read_orders(page, open_tab, shipped_dir, min(attention.wait_minutes(), SHIPPED_WAIT_MINUTES))
-        print(f"[etsy] {add_rows(path, more)} orders of the last days added from the Completed tab", flush=True)
-        return " ".join(filter(None, [
-            f"Completed tab: {left_out(note)}" if left_out(note) else "",
-            f"Canceled Etsy orders were not read: Chrome still has the older orders extension. {RELOAD}." if older else ""]))
-    except PersonNeeded as e:
-        return f"{not_read}: {e.problem}."
-    except TabNotOpen as e:
-        return f"{not_read}: {e}."
-    except Exception as e:
-        print(f"[etsy] Completed tab not read: {type(e).__name__}: {e}", flush=True)
-        return f"{not_read}."
-    finally:
-        shutil.rmtree(shipped_dir, ignore_errors=True)  # customer addresses never stay
-
-
-def fetch_etsy_file(dest_dir, root=ROOT, chrome=etsy_chrome):
-    """Open Etsy in the laptop's normal Chrome and take the open orders, and the shipped and canceled ones of the last
-    days. Returns (the file's path, a note)."""
+def fetch_etsy_file(dest_dir, root=ROOT, chrome=etsy_chrome, wanted=None):
+    """Open Etsy in the laptop's normal Chrome and take the new orders. ``wanted``: {"since": the first day, "known": the
+    numbers of the orders the web app has}. Returns (the file's path, a note)."""
     dest_dir = Path(dest_dir)
     dest_dir.mkdir(parents=True, exist_ok=True)
     started = time.monotonic()
     page = chrome(root)
     try:
-        path, note = read_orders(page, lambda: open_orders_page(page, root), dest_dir)
-        shipped_note = add_shipped_orders(page, path, dest_dir)
+        path, note = read_orders(page, orders_address(wanted), dest_dir, root)
     except PortalError:
         raise
     except Exception as e:
@@ -303,4 +282,4 @@ def fetch_etsy_file(dest_dir, root=ROOT, chrome=etsy_chrome):
         except Exception:
             pass
     print(f"[etsy] orders file saved in {int(time.monotonic() - started)} s", flush=True)
-    return path, " ".join(filter(None, [left_out(note), shipped_note]))
+    return path, note

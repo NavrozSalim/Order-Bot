@@ -1,5 +1,6 @@
-// The button on Etsy's orders page: one press saves the open orders as a CSV in Downloads. On the Completed tab it saves
-// the shipped and canceled orders of the last days, for the ones the web app does not have yet.
+// The button on Etsy's orders page: one press on the New tab saves the open orders of the last days as a CSV in
+// Downloads. The fetch bot says since which day, and which orders the web app has already (fetch-options.js): those are
+// not opened.
 // The SellerPilot fetch bot presses it by its name and reads the line next to it, so keep both texts as they are
 // (core/etsy_portal.py in the Order bot).
 (() => {
@@ -7,9 +8,8 @@
   window.__SELLERPILOT_BUTTON__ = true;
 
   const BUTTON = 'SellerPilot: download open orders';
-  const SHIPPED_BUTTON = 'SellerPilot: download shipped orders';
-  const SHIPPED_DAYS = 2;
-  const SHIPPED_PAGES = 5;
+  const DAYS = 2;       // today and the 2 days before, when a person presses the button
+  const NAMED = 10;     // order numbers named in the line at most
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   let busy = false;
 
@@ -31,11 +31,17 @@
     line.textContent = `SellerPilot ${state}: ${text}`;
   }
 
-  // Which orders this tab lists: 'open', 'shipped' (Completed, where Etsy also keeps the canceled ones) or ''.
-  function tab() {
-    const at = location.pathname + location.search;
-    if (/cancel/i.test(at)) return '';
-    return /complete/i.test(at) ? 'shipped' : 'open';
+  // An order that is not open is only told apart by its label, so a list of closed orders is never read.
+  function closedOrders() {
+    return /cancel|complete/i.test(location.pathname + location.search);
+  }
+
+  function asked() {
+    try {
+      return JSON.parse(sessionStorage.getItem('sellerpilot-fetch'));
+    } catch {
+      return null;
+    }
   }
 
   function dayFromNow(days) {
@@ -74,12 +80,10 @@
 
   async function run() {
     if (busy) return;
-    const kind = tab();
-    if (!kind) {
-      say('problem', 'open the New orders tab first. Orders here are canceled.');
+    if (closedOrders()) {
+      say('problem', 'open the New orders tab first. Orders here are completed or canceled.');
       return;
     }
-    const shipped = kind === 'shipped';
     busy = true;
     button.disabled = true;
     say('working', 'looking for orders');
@@ -87,27 +91,34 @@
       const harvest = window.__ORDER_HARVEST__;
       const defaults = window.ORDER_HARVEST_DEFAULTS;
       for (let i = 0; i < 40 && !harvest.countOrders(); i++) await wait(500);  // the list builds itself after loading
-      const shown = shipped ? 0 : newOrders();
-      const found = await harvest.scrapeOrders(shipped ? {
-        autoPaginate: true, autoClickOrders: true, maxPages: SHIPPED_PAGES, statusFilter: 'all',
-        dateFrom: dayFromNow(-SHIPPED_DAYS), dateTo: dayFromNow(1), onlyRecent: true,
-      } : {
-        autoPaginate: true, autoClickOrders: true, maxPages: defaults.maxPages || 10, statusFilter: 'open',
+      const shown = newOrders();
+      const bot = asked();
+      const since = bot ? bot.since : dayFromNow(-DAYS);
+      const known = new Set(bot ? bot.known : []);
+      const found = await harvest.scrapeOrders({
+        autoPaginate: true, autoClickOrders: true, maxPages: defaults.maxPages || 10, statusFilter: 'all',
+        dateFrom: since, known: [...known], everyPage: true,
       });
-      // "Open" is also what an order is called whose status could not be read. On this tab no order is open, and an open
-      // order is one the web app may buy.
-      if (shipped) for (const row of found.rows) if (row.status === 'Open') row.status = 'Completed';
-      const { rows, orders, leftOut } = completeOrders(found.rows);
+      const { rows, orders, leftOut } = completeOrders(found.rows.filter((row) => row.status === 'Open'));
+      for (const [id, status] of new Map(found.rows.map((row) => [row.orderId, row.status]))) {
+        if (status !== 'Open') leftOut.push(`${id} (${status.toLowerCase()}, not open)`);
+      }
+      const missing = found.listed.filter(([id]) => !known.has(id));
+      for (const [id, day] of missing) if (!day) leftOut.push(`${id} (no order date)`);
+      const older = missing.filter(([, day]) => day && day < since).map(([id]) => id);
       if (!found.rows.length && !found.rawRowsCount && /#\s?\d{9,12}\b/.test(document.body.innerText)) {
         throw new Error('there are orders on the page, but they could not be read. Etsy may have changed its page.');
       }
-      const read = orders + leftOut.length;
+      const read = found.listed.length;
       if (shown && !read) {
         throw new Error(`Etsy shows ${shown} new order${shown === 1 ? '' : 's'}, but none could be read. Etsy may have changed its page.`);
       }
-      await saveFile(buildCsv(rows, defaults.columns, ',', true, 'DD/MM/YYYY'), shipped ? 'etsy-shipped-orders' : 'etsy-orders');
-      say('done', `${orders} ${shipped ? 'recent' : 'open'} order${orders === 1 ? '' : 's'} saved.` +
+      await saveFile(buildCsv(rows, defaults.columns, ',', true, 'DD/MM/YYYY'), 'etsy-orders');
+      const names = older.slice(0, NAMED).join(', ') + (older.length > NAMED ? ' ...' : '');
+      say('done', `${orders} new order${orders === 1 ? '' : 's'} saved.` +
+        (read > missing.length ? ` ${read - missing.length} in SellerPilot already.` : '') +
         (leftOut.length ? ` Left out ${leftOut.length}: ${leftOut.join(', ')}.` : '') +
+        (older.length ? ` Placed before ${since} and not saved: ${older.length} (${names}).` : '') +
         (shown > read ? ` Etsy shows ${shown} new orders, but only ${read} could be read.` : ''));
     } catch (err) {
       say('problem', err?.message || String(err));
@@ -117,14 +128,9 @@
   }
 
   button.addEventListener('click', run);
-  // Etsy rebuilds its page while you use it: put the button back when it is gone, and name it after the tab.
-  let named = null;
+  say('ready', `New orders of the last ${DAYS} days`);
+  // Etsy rebuilds its page while you use it: put the button back when it is gone.
   const show = () => {
-    if (!busy && named !== tab()) {
-      named = tab();
-      button.textContent = named === 'shipped' ? SHIPPED_BUTTON : BUTTON;
-      say('ready', named === 'shipped' ? `orders of the last ${SHIPPED_DAYS} days in any status` : 'open orders only');
-    }
     if (!box.isConnected && document.body) document.body.append(box);
   };
   show();

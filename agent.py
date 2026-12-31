@@ -151,13 +151,14 @@ def own_profiles(path):
     Path(path).write_text(json.dumps(data, indent=2), encoding="utf-8")
 
 
-def _default_fetcher(marketplace, dest_dir, root):
+def _default_fetcher(marketplace, dest_dir, root, wanted=None):
+    """``wanted``: which orders the web app asks for (Etsy only)."""
     if marketplace == "reverb":  # the account's own fetch laptop, signed in to its shop
         from core.reverb_portal import fetch_reverb_file
         return fetch_reverb_file(dest_dir, root)
     if marketplace == "etsy":  # the same laptop, with the orders extension in the Etsy profile
         from core.etsy_portal import fetch_etsy_file
-        return fetch_etsy_file(dest_dir, root)
+        return fetch_etsy_file(dest_dir, root, wanted=wanted)
     from core.portal import fetch_orders_file, load_portals, portal_config
     cfg = portal_config(load_portals(Path(root) / "portals.json"), marketplace)
     return fetch_orders_file(marketplace, cfg, dest_dir)
@@ -358,7 +359,8 @@ class Agent:
                 why = take_ip(self.vpn, self.cfg.get("account") or "this account", lambda msg: self.say(f"  {msg}"))
                 if why:
                     raise RuntimeError(why)
-            result = self.fetcher(job["marketplace"], work, self.place)
+            wanted = {k: job[k] for k in ("since", "known") if job.get(k)}
+            result = self.fetcher(job["marketplace"], work, self.place, **({"wanted": wanted} if wanted else {}))
             path, note = result if isinstance(result, tuple) else (result, "")
             path = Path(path)
             with open(path, "rb") as fh:

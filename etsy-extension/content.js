@@ -2413,12 +2413,13 @@
     return String(t || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
   }
 
-  // Set for the shipped orders of the last days: the list's own date decides, an order is not opened to find its date.
-  let recentOnly = false;
+  // Orders the web app has already: they are not opened.
+  let knownOrders = new Set();
 
-  function outsideDates(row, dateFrom, dateTo) {
+  function notWanted(row, dateFrom, dateTo) {
+    if (knownOrders.has(row.orderId)) return true;
     if (!dateFrom && !dateTo) return false;
-    if (!parseOrderDateToIso(row.orderDate)) return recentOnly;
+    if (!parseOrderDateToIso(row.orderDate)) return false;  // opened, to find its date
     return !isOrderDateInRange(row.orderDate, dateFrom, dateTo);
   }
 
@@ -2437,7 +2438,7 @@
     const targetOrderIds = [];
     const seen = new Set();
     for (const r of rows) {
-      if (outsideDates(r, dateFrom, dateTo)) continue;
+      if (notWanted(r, dateFrom, dateTo)) continue;
       const card = cardByOrderId.get(r.orderId);
       const countForOrder = rowCountsByOrderId.get(r.orderId) || 1;
       const qtySumForOrder = rowQtySumByOrderId.get(r.orderId) || 1;
@@ -2764,7 +2765,7 @@
     const missingOrderIds = [];
     const seenNeed = new Set();
     for (const r of rows) {
-      if (outsideDates(r, dateFrom, dateTo)) continue;
+      if (notWanted(r, dateFrom, dateTo)) continue;
       const incomplete =
         isInvalidBuyerName(r.buyerName) ||
         !r.shipAddressLine1 ||
@@ -2899,9 +2900,11 @@
     statusFilter,
     dateFrom = '',
     dateTo = '',
-    onlyRecent = false,
+    known = [],
+    everyPage = false,
   }) {
-    recentOnly = onlyRecent;
+    knownOrders = new Set(known);
+    const listed = new Map();  // every order on the pages: its number and its day ('' when the page does not say it)
     jsonEndpointBroken = false;
     cachedJsonTemplate = '';
     const { from: normFrom, to: normTo } = normalizeDateRange(dateFrom, dateTo);
@@ -2935,6 +2938,7 @@
       let pageDatesAllOlderThanFrom = Boolean(normFrom);
       for (const row of pageRows) {
         const isoDate = parseOrderDateToIso(row.orderDate);
+        if (!listed.get(row.orderId)) listed.set(row.orderId, isoDate || '');
         if (isoDate) {
           pageValidDates += 1;
           if (normFrom && isoDate >= normFrom) {
@@ -2945,6 +2949,7 @@
           pageDatesAllOlderThanFrom = false;
         }
 
+        if (knownOrders.has(row.orderId)) continue;
         if (hasDateFilter && !isOrderDateInRange(row.orderDate, normFrom, normTo)) continue;
         if (statusFilter && statusFilter !== 'all') {
           if (statusFilter === 'open' && row.status !== 'Open') continue;
@@ -2971,7 +2976,8 @@
       });
 
       if (!autoPaginate || pagesScanned >= maxPages) break;
-      if (normFrom && (sawDateAtOrAfterFrom || recentOnly) && pageValidDates > 0 && pageDatesAllOlderThanFrom) {
+      // Not when the list can be sorted another way than by order date (Etsy's New tab): newer orders can come after.
+      if (!everyPage && normFrom && sawDateAtOrAfterFrom && pageValidDates > 0 && pageDatesAllOlderThanFrom) {
         break;
       }
 
@@ -3021,7 +3027,7 @@
       }
     }
 
-    return { rows: allRows, pagesScanned, rawRowsCount };
+    return { rows: allRows, pagesScanned, rawRowsCount, listed: Array.from(listed) };
   }
 
   window.__ORDER_HARVEST_LISTENER__ = (msg, _sender, sendResponse) => {
