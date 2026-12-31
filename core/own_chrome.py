@@ -92,7 +92,8 @@ class Desktop:
                 (self.user.CloseDesktop, w.BOOL, [w.HANDLE]),
                 (self.user.IsWindow, w.BOOL, [w.HWND]), (self.user.IsWindowVisible, w.BOOL, [w.HWND]),
                 (self.user.IsIconic, w.BOOL, [w.HWND]), (self.user.ShowWindow, w.BOOL, [w.HWND, ctypes.c_int]),
-                (self.user.SetForegroundWindow, w.BOOL, [w.HWND]),
+                (self.user.SetForegroundWindow, w.BOOL, [w.HWND]), (self.user.GetForegroundWindow, w.HWND, []),
+                (self.user.VkKeyScanW, ctypes.c_short, [ctypes.c_wchar]),
                 (self.user.GetClassNameW, ctypes.c_int, [w.HWND, w.LPWSTR, ctypes.c_int]),
                 (self.user.GetWindowTextW, ctypes.c_int, [w.HWND, w.LPWSTR, ctypes.c_int]),
                 (self.user.GetWindowThreadProcessId, w.DWORD, [w.HWND, ctypes.POINTER(w.DWORD)]),
@@ -269,6 +270,51 @@ class Desktop:
                     continue
         self._click(node.element, hwnd)
 
+    def fill(self, node, text, hwnd):
+        """Put this text in a text box, as a screen reader's user does."""
+        try:
+            pattern = node.element.GetCurrentPattern(10002)
+            if pattern:
+                pattern.QueryInterface(self.api.IUIAutomationValuePattern).SetValue(text)
+        except self.com_error:
+            pass    # the caller reads the box again
+
+    def pick(self, node, hwnd):
+        """Choose this entry of an open list."""
+        for number, interface, action in ((10010, self.api.IUIAutomationSelectionItemPattern, "Select"),
+                                          (10018, self.api.IUIAutomationLegacyIAccessiblePattern, "DoDefaultAction")):
+            try:
+                pattern = node.element.GetCurrentPattern(number)
+                if pattern:
+                    getattr(pattern.QueryInterface(interface), action)()
+                    return
+            except self.com_error:
+                continue
+
+    def type_keys(self, node, text, hwnd):
+        """Type letters and digits on the keyboard, in a text box or on a list (which then jumps to that entry). Nothing is
+        typed when another window is in front."""
+        self.front(hwnd)
+        try:
+            node.element.SetFocus()
+        except self.com_error:
+            return
+        time.sleep(0.5)
+        in_front = lambda: self.user.GetForegroundWindow() == hwnd
+        if node.kind == "edit" and in_front():      # what is in the box is typed over
+            for key, up in ((0x11, 0), (0x41, 0), (0x41, 2), (0x11, 2)):    # Ctrl+A
+                self.user.keybd_event(key, 0, up, 0)
+        for c in text:
+            code = self.user.VkKeyScanW(c)
+            if code == -1 or not in_front():
+                return
+            keys = ([0x10] if code & 0x100 else []) + [code & 0xFF]
+            for key in keys:
+                self.user.keybd_event(key, 0, 0, 0)
+            for key in reversed(keys):
+                self.user.keybd_event(key, 0, 2, 0)
+            time.sleep(0.05)
+
     def _click(self, element, hwnd):
         self.front(hwnd)
         try:
@@ -389,6 +435,15 @@ class OwnChrome:
 
     def press(self, node, mouse=False):
         self.desktop.press(node, self.hwnd, mouse)
+
+    def fill(self, node, text):
+        self.desktop.fill(node, text, self.hwnd)
+
+    def pick(self, node):
+        self.desktop.pick(node, self.hwnd)
+
+    def type_keys(self, node, text):
+        self.desktop.type_keys(node, text, self.hwnd)
 
     def bring_to_front(self):
         self.desktop.front(self.hwnd)

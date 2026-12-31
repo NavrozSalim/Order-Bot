@@ -283,7 +283,7 @@ def test_fetch_laptop_asks_only_for_fetches_and_says_who_it_is(tmp_path):
     rp.save_shop("wms-music", tmp_path)
     http = Http()
     fetch_agent(tmp_path, http).next_job()
-    assert http.params == [{"kinds": "fetch_orders", "regions": "us", "version": "a" * 40, "shop": "wms-music",
+    assert http.params == [{"kinds": "fetch_orders,upload_tracking", "regions": "us", "version": "a" * 40, "shop": "wms-music",
                             "profile": "WMS Reverb"}]
 
 

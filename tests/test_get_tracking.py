@@ -6,7 +6,7 @@ import openpyxl
 import pytest
 
 import agent as agent_module
-from agent import BUYER_KINDS, KINDS, build_command
+from agent import BUYER_KINDS, FETCH_KINDS, KINDS, build_command
 from core import attention, tracking
 from core.errors import BrowserStartError
 from tests.test_agent import JOB, Http, make
@@ -555,7 +555,7 @@ def test_only_a_us_buying_laptop_asks_for_tracking(tmp_path):
         def get(self, url, params=None, **k):
             self.params = params
             return SimpleNamespace(raise_for_status=lambda: None, json=lambda: {"job_id": None})
-    for cfg, kinds in (({}, KINDS), ({"buy_laptop": True}, BUYER_KINDS), ({"fetch_only": True}, "fetch_orders")):
+    for cfg, kinds in (({}, KINDS), ({"buy_laptop": True}, BUYER_KINDS), ({"fetch_only": True}, FETCH_KINDS)):
         http = Asked()
         agent, _ = make(tmp_path, http)
         agent.cfg.update(cfg)

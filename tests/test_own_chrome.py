@@ -197,7 +197,7 @@ def test_find_goes_by_kind_first():
 
 
 @pytest.fixture
-def small_window():
+def small_window(request):
     """A window outside the screen, not in the taskbar and never in front: a button and two radio buttons."""
     if sys.platform != "win32":
         pytest.skip("Windows only")
@@ -232,6 +232,13 @@ def small_window():
                                    None, None, None, None)
         for name, style in (("Export", 0), ("Orders", 9), ("Payments", 9)):
             made[name] = user.CreateWindowExW(0, "Button", name, child | shown | style, 5, 5, 90, 25, top, None, None, None)
+        if getattr(request, "param", "") == "form":     # a text box and a closed list, as in a form
+            made["Number"] = user.CreateWindowExW(0, "Edit", "old", child | shown, 5, 70, 90, 25, top, None, None, None)
+            made["Carrier"] = user.CreateWindowExW(0, "ComboBox", None, child | shown | 3, 100, 70, 90, 200, top, None, None, None)
+            user.SendMessageW.argtypes = [w.HWND, w.UINT, w.WPARAM, w.LPCWSTR]
+            for name in ("USPS", "UPS", "FedEx"):
+                user.SendMessageW(made["Carrier"], 0x0143, 0, name)     # CB_ADDSTRING
+            user.SendMessageW(made["Carrier"], 0x014E, 0, None)         # CB_SETCURSEL: the first one
         # A page window as Chrome has it: it notes what it is asked (WM_GETOBJECT, with the object's number).
         cls = WindowClass(proc=proc, name="Chrome_RenderWidgetHostHWND")
         user.RegisterClassW(ctypes.byref(cls))
@@ -294,6 +301,39 @@ def test_mouse_clicks_only_on_the_bots_own_window(small_window, arrives, under, 
         with pytest.raises(PortalError, match="covered by another window"):
             desktop.press(node, top, mouse=True)
     assert events == ([2, 4] if clicked else []) and at == [10, 20]  # the mouse goes back where it was
+
+
+@pytest.mark.parametrize("small_window", ["form"], indirect=True)
+def test_a_form_is_filled_and_read_back(small_window):
+    desktop, top = Desktop(), small_window["top"]
+
+    def read(kind):
+        return next(n for n in desktop._all(desktop.uia.ElementFromHandle(top), inside=True) if n.kind == kind)
+    assert (read("edit").value, read("combobox").value) == ("old", "USPS")
+    desktop.fill(read("edit"), "1Z999AA10123456784", top)
+    assert read("edit").value == "1Z999AA10123456784"
+    desktop.press(read("combobox"), top)
+    option = next(n for n in desktop._all(desktop.uia.ElementFromHandle(top), inside=True) if n.name == "UPS")
+    assert option.kind == "other"
+    desktop.pick(option, top)
+    assert read("combobox").value == "UPS"
+
+
+@pytest.mark.parametrize("small_window", ["form"], indirect=True)
+@pytest.mark.parametrize("in_front", [True, False])
+def test_keys_go_only_to_the_bots_own_window(small_window, in_front):
+    desktop, top, keys = Desktop(), small_window["top"], []
+    box = next(n for n in desktop._all(desktop.uia.ElementFromHandle(top)) if n.kind == "edit")
+    desktop.front = lambda hwnd: None
+    desktop.user.GetForegroundWindow = lambda: top if in_front else 999
+    desktop.user.keybd_event = lambda key, scan, up, extra: keys.append((key, up))
+    desktop.type_keys(box, "1a", top)
+    if not in_front:
+        assert keys == []
+        return
+    assert keys[:4] == [(0x11, 0), (0x41, 0), (0x41, 2), (0x11, 2)]    # Ctrl+A: what is in the box is typed over
+    assert [k for k, up in keys[4:] if not up and k != 0x10] == [0x31, 0x41]
+    assert sorted(k for k, up in keys if up) == sorted(k for k, up in keys if not up)   # no key stays down
 
 
 def test_window_is_closed_by_its_own_x(small_window):

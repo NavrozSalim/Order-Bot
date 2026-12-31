@@ -264,7 +264,7 @@ class App:
         if url.endswith("/next-job/"):
             self.asked.append((token, params["kinds"]))
             waiting = self.jobs.get(token) or []
-            if params["kinds"] == "fetch_orders" and waiting:
+            if params["kinds"].startswith("fetch_orders") and waiting:
                 return Resp(waiting.pop(0))
             return Resp({"job_id": None})
         return Resp({"status": "running"})

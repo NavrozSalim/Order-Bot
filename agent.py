@@ -29,7 +29,8 @@ STDOUT_LIMIT = 20000
 # "purchase" buys one order (its mapping carries Max Price, which this bot enforces).
 KINDS = "run,fetch_orders,purchase,lookup_order,read_product"
 BUYER_KINDS = KINDS + ",tracking"   # one-click US buying laptop: also reads the tracking of what it bought
-FETCH_KINDS = "fetch_orders"  # agent.json "fetch_only": this laptop downloads its own shop's orders and never buys
+# agent.json "fetch_only": this laptop downloads its own shop's orders, puts tracking numbers on them, and never buys
+FETCH_KINDS = "fetch_orders,upload_tracking"
 REPORT_IN_SECONDS = 30        # during a fetch: tell the app the laptop is on
 UPDATE_CHECK_SECONDS = 60     # agent.json "auto_update": look for a newer bot between orders
 EXIT_UPDATE = 75              # start.bat gets the new version and starts the bot again
@@ -164,6 +165,14 @@ def _default_fetcher(marketplace, dest_dir, root, wanted=None):
     return fetch_orders_file(marketplace, cfg, dest_dir)
 
 
+def _default_uploader(marketplace, orders_file, result_file, root, **watch):
+    """Upload tracking, on the laptop that is signed in to the shop. Returns (how many are on it, why it stopped or '')."""
+    if marketplace != "reverb":
+        raise ValueError(f"This bot does not upload tracking to {marketplace}.")
+    from core.reverb_tracking import read_orders, upload_reverb_tracking
+    return upload_reverb_tracking(read_orders(orders_file), result_file, root, **watch)
+
+
 def vpn_for(cfg):
     """AU laptop and laptops set up by hand: core.vpn. One-click US laptops: the connection chosen in their setup."""
     if cfg.get("fetch_only") or cfg.get("buy_laptop"):
@@ -180,9 +189,9 @@ class Agent:
     """``place``: the settings folder of a fetch laptop's account (see fetch_accounts), the bot's own folder otherwise."""
 
     def __init__(self, cfg, http=requests, sleep=time.sleep, popen=subprocess.Popen, root=ROOT,
-                 fetcher=_default_fetcher, vpn=None, place=None):
+                 fetcher=_default_fetcher, vpn=None, place=None, uploader=_default_uploader):
         self.cfg, self.http, self.sleep, self.popen, self.root = cfg, http, sleep, popen, Path(root)
-        self.fetcher = fetcher
+        self.fetcher, self.uploader = fetcher, uploader
         self.place = Path(place) if place else self.root
         self.neighbours = []    # the other accounts of a fetch laptop
         self.vpn = vpn if vpn is not None else vpn_for(cfg)
@@ -329,13 +338,9 @@ class Agent:
             except Exception:
                 self.sleep(10)
 
-    def run_fetch(self, job):
-        """Download the orders file from the seller portal and upload it; the server imports and checks it."""
-        work = self.root / "work" / job["job_id"]
-        out = work / "output"
-        out.mkdir(parents=True, exist_ok=True)
-        code, text = 1, ""
-        path = None
+    def watch(self, job, out):
+        """During a job in the laptop's normal Chrome: what the person has to do there goes to the Orders page, and the app
+        keeps hearing that this laptop is on. Returns what ends it."""
         from core import attention
 
         def tell(msg):  # "Action needed on the laptop" on the Orders page while the bot waits
@@ -353,12 +358,59 @@ class Agent:
                 for seat in self.neighbours:
                     seat.still_here()
         threading.Thread(target=report_in, daemon=True).start()
+
+        def stop():
+            done.set()
+            attention.set_notifier(None)
+        return stop
+
+    def take_own_ip(self):
+        if isinstance(self.vpn, LaptopVpn):
+            from fetch_accounts import take_ip
+            why = take_ip(self.vpn, self.cfg.get("account") or "this account", lambda msg: self.say(f"  {msg}"))
+            if why:
+                raise RuntimeError(why)
+
+    def run_upload(self, job):
+        """Put the tracking numbers of this job on the marketplace. The outcome of each one goes to the app after every order."""
+        work = self.root / "work" / job["job_id"]
+        out = work / "output"
+        out.mkdir(parents=True, exist_ok=True)
+        code, text = 1, ""
+        stop_watching = self.watch(job, out)
+
+        def report():
+            try:
+                self._post(job["progress_url"], {}, out)
+            except Exception:
+                pass
         try:
-            if isinstance(self.vpn, LaptopVpn):
-                from fetch_accounts import take_ip
-                why = take_ip(self.vpn, self.cfg.get("account") or "this account", lambda msg: self.say(f"  {msg}"))
-                if why:
-                    raise RuntimeError(why)
+            self.download(job["files"]["orders"], work / "orders.xlsx")
+            self.take_own_ip()
+            done, stopped = self.uploader(job["marketplace"], work / "orders.xlsx", out / f"{job['marketplace']}-done.xlsx",
+                                          self.place, stop=lambda: self._cancelled(job), saved=report)
+            code, text = (1 if stopped else 0), f"{done} tracking number(s) on {job['marketplace'].capitalize()}." + (
+                f" Stopped: {stopped}" if stopped else "")
+        except Exception as e:
+            text = str(e) or type(e).__name__
+            self.say(f"  upload failed: {type(e).__name__}: {text}")
+        finally:
+            stop_watching()
+            (work / "orders.xlsx").unlink(missing_ok=True)      # customer names do not stay on the laptop
+        self.say(f"  {'OK' if code == 0 else 'FAILED'}: {text}")
+        self._complete(job, code, text, out)
+        return code
+
+    def run_fetch(self, job):
+        """Download the orders file from the seller portal and upload it; the server imports and checks it."""
+        work = self.root / "work" / job["job_id"]
+        out = work / "output"
+        out.mkdir(parents=True, exist_ok=True)
+        code, text = 1, ""
+        path = None
+        stop_watching = self.watch(job, out)
+        try:
+            self.take_own_ip()
             wanted = {k: job[k] for k in ("since", "known") if job.get(k)}
             result = self.fetcher(job["marketplace"], work, self.place, **({"wanted": wanted} if wanted else {}))
             path, note = result if isinstance(result, tuple) else (result, "")
@@ -380,8 +432,7 @@ class Agent:
             text = str(e) or type(e).__name__
             self.say(f"  fetch failed: {type(e).__name__}: {text}")
         finally:
-            done.set()
-            attention.set_notifier(None)
+            stop_watching()
             # The orders file holds customer addresses: do not keep it on the laptop.
             if path is not None:
                 Path(path).unlink(missing_ok=True)
@@ -453,6 +504,8 @@ class Agent:
             return refused
         if job.get("kind") == "fetch_orders":
             return self.run_fetch(job)
+        if job.get("kind") == "upload_tracking":
+            return self.run_upload(job)
         refused = self.refuse_without_card(job)
         if refused is not None:
             return refused
@@ -526,6 +579,8 @@ class Agent:
         kind = job.get("kind") or "run"
         if kind == "fetch_orders":
             return f"fetch {job['job_id']}: {job['marketplace']} orders file for {job.get('store_name', '')}"
+        if kind == "upload_tracking":
+            return f"upload {job['job_id']}: tracking numbers to {job['marketplace']} for {job.get('store_name', '')}"
         what = {"lookup_order": "RECHECK ORDER ID", "read_product": "READ PRODUCT PAGES", "tracking": "GET TRACKING"}.get(kind) \
             or ("PLACE ORDER" if job.get("place") else "dry run")
         from laptop_update import current_version
@@ -605,7 +660,8 @@ class Agent:
                  f"This window is also saved in {self.log_dir}")
         if self.cfg.get("fetch_only"):
             self.say(f"  Fetches the orders of {names(s.cfg.get('account') or 'this account' for s in seats)} when you "
-                     "click Fetch in the web app. This laptop never buys anything.")
+                     "click Fetch in the web app, and puts tracking numbers on Reverb when you click Upload. This laptop "
+                     "never buys anything.")
         elif self.cfg.get("regions"):
             self.say(f"  Buys orders of {' and '.join(r.upper() for r in self.cfg['regions'])} stores only "
                      f"(agent.json \"regions\").")

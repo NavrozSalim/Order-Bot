@@ -229,9 +229,9 @@ account refer to folders on this laptop. Screenshots stay on the laptop under `w
 
 ## One-click fetch laptops
 
-US stores: a fetch laptop only downloads the orders file of its account (WMS, ZAK, INHA, ...). One laptop can do it for
-one account or for several. Buying stays on the buying laptops. A fetch laptop never gets a purchase, and a buying laptop
-never gets a Reverb or Etsy fetch.
+US stores: a fetch laptop downloads the orders file of its account (WMS, ZAK, INHA, ...) and puts tracking numbers on its
+Reverb orders, both only on a click. One laptop can do it for one account or for several. Buying stays on the buying
+laptops. A fetch laptop never gets a purchase, and a buying laptop never gets a Reverb or Etsy fetch or upload.
 
 Set one up:
 
@@ -259,6 +259,14 @@ laptop awake and unlocked) and **<account> Reverb sign-in** (opens Reverb in tha
 - **What Fetch does:** `reverb.com/my/selling/orders?status=awaiting_shipment`, Export, Orders, Download Export, then it
   sends the file to the app (`core/reverb_portal.py`). The file has only the orders that wait for shipment. The page with
   all orders is not used: for a shop with many orders Reverb only emails that file. It runs only when someone clicks Fetch.
+- **What Upload does (Reverb only):** for each number the user sent with Upload or Upload tracking on the Orders page: opens
+  `reverb.com/my/selling/orders/<order number>`, Add Tracking Info, chooses the Shipping Provider, fills in the number,
+  reads both back and clicks Add Tracking, once. Then it opens the order again to see that Reverb shows the number
+  (`core/reverb_tracking.py`). Reverb marks the order as shipped and emails the buyer, so nothing is saved when the page,
+  the carrier or the number is not exactly right; the Orders page then says why. An order that already shows the number is
+  left alone. If the click was made but Reverb does not show the number, it says "look at the order on Reverb" and does
+  not click again. When Reverb calls a carrier something else, set its name in Upload tracking, Couriers. The form is
+  taken from Reverb's help page; the first real try (one order) is still open. Amazon's TBA numbers are never uploaded.
 - **Etsy:** Etsy gives no orders file, so the extension in `etsy-extension` reads `etsy.com/your/orders/sold`, opens the
   orders that lack details one after the other, and saves them as a CSV. The bot presses Etsy's **New** tab, then the
   extension's button, and reads the line next to it (`core/etsy_portal.py`). An order without a full address, SKU or price is left out, and the
