@@ -100,8 +100,9 @@ number `UNREAD` (so a rerun cannot buy it twice) and an error asking you to chec
 * Before each purchasable line the bot **empties the cart** of the purchase account so leftovers from dry-runs are not
   bought with it. Do not use an account whose cart you care about. Amazon US: when Amazon still counts an item after
   that, the bot looks for the item's delete button in the page itself (`_CART_JS` in `vendors/amazon.py`). An item that
-  stays stops the order and is named in the error. When the cart page says it is empty, the counted item is in another
-  cart of the account (Amazon Fresh, Whole Foods) and the order goes on; Amazon's cart must then show exactly this order.
+  stays stops the order and is named in the error. An account can have a second cart on the same page (Amazon Fresh,
+  Whole Foods), which Amazon counts at the top too. The bot leaves it alone: when the normal cart is empty the order goes
+  on, the normal cart must then show exactly this order's quantity, and only its own checkout button is clicked.
 * Stock is read from the number the page shows. "In stock" with no number (Amazon) counts as 99, like the web
   app check; the quantity box still refuses a quantity the vendor cannot sell. Text with neither means `stock_unknown`
   and nothing is added to the cart.

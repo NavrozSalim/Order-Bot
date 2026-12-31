@@ -22,7 +22,7 @@ class Cart:
         self.count, self.looks, self.clicks, self.opened, self.now = count, list(looks), 0, 0, 0.0
         self.url = "https://www.amazon.com/gp/cart/view.html"
         self.text = "Subtotal (1 item): $5.99"
-        self.works = clicks_work
+        self.works, self.own = clicks_work, [{"counts": []}]
         monkeypatch.setattr(Vendor, "clear_cart", lambda v, page: None)      # finds no Delete button it knows
         monkeypatch.setattr(amazon, "_cart_count", lambda page: page.count)
         monkeypatch.setattr(amazon, "goto", lambda page, url: setattr(page, "opened", page.opened + 1))
@@ -37,8 +37,10 @@ class Cart:
         self.count -= int(self.works)
 
     def evaluate(self, js):
-        assert js is amazon._CART_JS
-        got = self.looks.pop(0) if len(self.looks) > 1 else self.looks[0]
+        if js is not amazon._CART_JS:
+            assert js is amazon._OWN_CART_JS
+        looks = self.looks if js is amazon._CART_JS else self.own
+        got = looks.pop(0) if len(looks) > 1 else looks[0]
         if isinstance(got, Exception):
             raise got
         return got
@@ -79,25 +81,70 @@ def test_a_button_that_does_nothing_ends(monkeypatch):
     assert page.clicks == amazon.CART_ITEMS_REMOVED
 
 
-def test_items_in_another_cart_of_the_account_do_not_stop_the_order(monkeypatch):
-    """Amazon Fresh has a cart of its own, counted at the top too. Amazon's cart must then say how many items it holds."""
-    page = Cart(monkeypatch, 1, [EMPTY])
+@pytest.mark.parametrize("seen", [
+    {**EMPTY, "others": ["Amazon Fresh"]},
+    {**EMPTY, "empty": False, "bare": True, "others": ["Amazon Fresh"]}])   # nothing in it, but not said in words
+def test_an_item_in_the_fresh_cart_does_not_stop_the_order(monkeypatch, caplog, seen):
+    """AMH, 2026-12-31: Amazon's normal cart was empty and one item was in the account's Amazon Fresh cart."""
+    caplog.set_level("INFO")
+    page = Cart(monkeypatch, 1, [seen])
     v = bot()
     v.clear_cart(page)
-    assert v._elsewhere == 1 and page.clicks == 0
+    assert v._elsewhere == 1 and page.clicks == 0 and page.count == 1
+    assert "in the Amazon Fresh cart of this account, which is left alone" in caplog.text
     clicked = []
     monkeypatch.setattr(amazon, "in_checkout", lambda page: False)
-    monkeypatch.setattr(amazon, "click_required", lambda page, sel, what: clicked.append(what))
+    monkeypatch.setattr(amazon, "click_required", lambda page, sel, what: clicked.append(sel))
+    page.count, page.own = 2, [RuntimeError("still loading"), {"counts": []}, {"counts": [1]}]
     v.cart_to_checkout(page, LINE)
-    assert clicked == ["Proceed to checkout"]
-    for text, why in (("Your cart", "does not say how many items it holds"), ("Subtotal (2 items): $9", "shows 2 item")):
-        page.text = text
-        with pytest.raises(VendorError, match=why):
-            v.cart_to_checkout(page, LINE)
-    assert len(clicked) == 1
-    page.count = 0      # the next order: nothing is counted any more
+    assert clicked == [amazon.OWN_CHECKOUT]      # never a button of the Fresh cart
+    page.count, page.own = 0, [{"counts": []}]   # the next order: nothing is counted any more, checkout as always
     v.clear_cart(page)
-    assert v._elsewhere == 0
+    v.cart_to_checkout(page, LINE)
+    assert v._elsewhere == 0 and clicked[1:] == [amazon.PROCEED_TO_CHECKOUT]
+
+
+@pytest.mark.parametrize("counts,top,why", [
+    ([2], 3, "normal cart shows 2 item"),        # something else is in the normal cart too
+    ([1, 2], 2, "normal cart shows 1 and 2 item"),
+    ([], 2, "shows no number of item"),          # the order's product went into the Fresh cart
+    ([1], 1, "top of the page counts 1"),
+    ([1], 3, "top of the page counts 3")])
+def test_with_a_fresh_cart_the_normal_cart_must_hold_exactly_the_order(monkeypatch, counts, top, why):
+    page = Cart(monkeypatch, top, [EMPTY])
+    page.own = [{"counts": counts, "text": "Demo"}]
+    v = bot()
+    v._elsewhere = 1
+    monkeypatch.setattr(amazon, "in_checkout", lambda page: False)
+    monkeypatch.setattr(amazon, "click_required", lambda *a: pytest.fail("clicked"))
+    with pytest.raises(VendorError, match=why + ".*not ordered"):
+        v.cart_to_checkout(page, LINE)
+    assert page.now >= amazon.CART_WAIT_S        # a cart that is drawn late is waited for
+
+
+def test_a_check_over_the_cart_is_answered_before_the_cart_is_counted(monkeypatch):
+    page = Cart(monkeypatch, 2, [EMPTY])
+    page.own = [{"counts": []}, {"counts": [1]}]
+    v = bot()
+    v._elsewhere, v.human_waited, clicked, asked = 1, False, [], []
+    monkeypatch.setattr(amazon, "in_checkout", lambda page: False)
+    monkeypatch.setattr(amazon, "click_required", lambda page, sel, what: clicked.append(sel))
+    v.challenge = lambda page: "captcha" if not v.answered else None
+    v.answered = False
+
+    def guard(page):    # nothing is seen when the cart opens; the check comes while the cart is counted
+        if page.opened == 1 and len(page.own) == 1 and not v.answered:
+            asked.append(len(clicked))
+            v.answered = v.human_waited = True
+    v.guard = guard
+    v.cart_to_checkout(page, LINE)
+    assert asked == [0] and page.opened == 2 and clicked == [amazon.OWN_CHECKOUT]
+
+
+def test_a_stuck_item_next_to_a_fresh_cart_names_both(monkeypatch):
+    page = Cart(monkeypatch, 2, [{**STUCK, "others": ["Amazon Fresh"]}])
+    with pytest.raises(VendorError, match=f"in the cart: {ROW}; this account also has an Amazon Fresh cart: empty that one too"):
+        bot().clear_cart(page)
 
 
 def test_the_au_bot_stops_as_before(monkeypatch):

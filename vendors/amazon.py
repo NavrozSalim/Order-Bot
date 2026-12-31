@@ -104,15 +104,19 @@ class Amazon(Vendor):
             count = _cart_count(page)
             if not count:
                 return 0, ""
-        if cart.get("empty"):
+        others = " and ".join(cart.get("others") or [])
+        if cart.get("empty") or cart.get("bare"):
             # Amazon Fresh, Whole Foods and the like have a cart of their own, which is counted at the top too. It has its
-            # own checkout. cart_to_checkout only goes on when Amazon's cart shows exactly this order's items.
-            log.info("      Amazon counts %d item(s) at the top of the page, but its cart page says the cart is empty: "
-                     "they are in another cart of this account. The order goes on", count)
+            # own checkout and is left alone. check_own_cart only lets the order go on when Amazon's normal cart shows
+            # exactly this order's items.
+            log.info("      Amazon's normal cart is empty. The %d item(s) it counts are in the %s cart of this account, "
+                     "which is left alone. The order goes on", count, others or "other")
             self._elsewhere = count
             return 0, ""
-        log.info("      cart page: %s; %s", cart.get("drawn") or "not read", page_buttons(page))
-        return count, f"; in the cart: {', '.join(cart['items'])}" if cart.get("items") else ""
+        log.info("      cart page: %s; normal cart: %r; %s", cart.get("drawn") or "not read", cart.get("text") or "",
+                 page_buttons(page))
+        return count, (f"; in the cart: {', '.join(cart['items'])}" if cart.get("items") else "") + (
+            f"; this account also has an {others} cart: empty that one too" if others else "")
 
     def fill_shipping(self, page, line):
         self.cart_to_checkout(page, line)
@@ -193,12 +197,12 @@ class Amazon(Vendor):
             if self.human_waited and not in_checkout(page):
                 continue   # the page after the check is not always the cart
             if not in_checkout(page):
-                if self._elsewhere and not ITEM_COUNT_RE.search(body_text(page)):
-                    raise VendorError("Amazon's cart does not say how many items it holds, and this account has "
-                                      f"{self._elsewhere} item(s) in another cart; not ordered")
-                self.check_item_count(page, line, "cart")
+                if not self._elsewhere:
+                    self.check_item_count(page, line, "cart")
                 try:
-                    click_required(page, PROCEED_TO_CHECKOUT, "Proceed to checkout")
+                    if self._elsewhere:
+                        self.check_own_cart(page, line)
+                    click_required(page, OWN_CHECKOUT if self._elsewhere else PROCEED_TO_CHECKOUT, "Proceed to checkout")
                 except VendorError:
                     if not self.challenge(page):
                         raise
@@ -208,6 +212,30 @@ class Amazon(Vendor):
                     continue
             return
         raise VendorError(f"Amazon showed a check page {CHECKS_PER_CHECKOUT} times on the way to checkout; not ordered")
+
+    def check_own_cart(self, page, line):
+        """The account has items in another cart too (Amazon Fresh). Amazon's normal cart must hold exactly this order's
+        quantity, and the number at the top of the page must have grown by it. Anything else is not ordered."""
+        want, end = int(getattr(line, "buy_qty", 0) or 0), time.time() + CART_WAIT_S
+        while True:
+            try:
+                own = page.evaluate(_OWN_CART_JS) or {}
+            except Exception:
+                own = {}   # the page is still loading
+            counted = _cart_count(page)
+            if want > 0 and own.get("counts") == [want] and counted == self._elsewhere + want:
+                log.info("      Amazon's normal cart shows %d item(s), order quantity %d", want, want)
+                return
+            if self.challenge(page):
+                raise VendorError("a check page came instead of the cart")   # cart_to_checkout lets a person answer it
+            if time.time() >= end:
+                break
+            page.wait_for_timeout(500)
+        log.info("      normal cart: %r", own.get("text") or "")
+        shows = " and ".join(str(n) for n in own.get("counts") or []) or "no number of"
+        raise VendorError(f"Amazon's normal cart shows {shows} item(s) and the top of the page counts {counted}, but this "
+                          f"order is for {want} and {self._elsewhere} item(s) are in another cart of the account, for "
+                          "example Amazon Fresh; not ordered (empty both carts by hand)")
 
     @staticmethod
     def check_item_count(page, line, where):
@@ -893,6 +921,8 @@ CHECKOUT_PAGE_WAIT_MS = 60000
 CHECKOUT_PAGE_ROUNDS = 6
 PROCEED_TO_CHECKOUT = ["input[name='proceedToRetailCheckout']", "#sc-buy-box-ptc-button input",
                        "a:has-text('Proceed to checkout')"]
+# The same with items in another cart of the account: only the button of Amazon's normal cart (marked by _OWN_CART_JS).
+OWN_CHECKOUT = ["input[name='proceedToRetailCheckout']", "[data-sellerpilot-checkout]"]
 # Amazon's "Something went wrong" page during checkout, e.g. /gp/buy/payselect/handlers/error.html.
 CHECKOUT_ERROR_RE = re.compile(r"/gp/buy/[^?#]*error", re.I)
 CHECKOUT_ERROR_RETRIES = 2
@@ -998,13 +1028,45 @@ def _cart_count(page):
 CART_ITEMS_REMOVED = 25   # at most, in remove_what_is_left
 CART_WAIT_S = 8
 
-# The cart as the page draws it. The first control that removes an item of the cart is marked with
-# data-sellerpilot-remove; items under "Saved for later" are not touched.
-_CART_JS = r"""() => {
+# The other carts of the account on the same page. Each has a box like id="sc-localmarket-cart-QW1hem9uIEZyZXNo" (the name
+# in base64: "Amazon Fresh") with its own "Subtotal (1 item)". ownText: the text of the page without those boxes.
+_OTHER_CARTS_JS = r"""
   const vis = e => { const r = e.getBoundingClientRect(), s = getComputedStyle(e);
     return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none'; };
   const said = e => (e.getAttribute('aria-label') || e.value || e.title || e.innerText || '').trim().replace(/\s+/g, ' ');
-  const saved = e => !!e.closest('[id*="saved" i], [data-name*="saved" i], [data-itemtype="saved"]');
+  const markets = [...document.querySelectorAll('[id^="sc-localmarket-cart"]')];
+  const boxes = [...markets, ...document.querySelectorAll('#sc-collapsed-carts-container, [id^="clearCartModal"]')].filter(b =>
+    !b.querySelector('#sc-retail-cart-container, #sc-active-cart'));
+  const other = e => boxes.some(b => b.contains(e));
+  const others = [...new Set(markets.filter(vis).map(b => {
+    try { const n = atob(b.id.replace(/^sc-localmarket-cart-?/, '')); return /^[\w &'.-]{3,40}$/.test(n) ? n : 'second'; }
+    catch { return 'second'; } }))];
+  const ownText = () => {
+    const was = boxes.map(b => b.getAttribute('style'));
+    boxes.forEach(b => b.style.setProperty('display', 'none', 'important'));
+    try { return document.body.innerText; }
+    finally { boxes.forEach((b, i) => was[i] === null ? b.removeAttribute('style') : b.setAttribute('style', was[i])); }
+  };
+  const retail = () => ((document.querySelector('#sc-retail-cart-container, #sc-active-cart') || {}).innerText || '')
+    .trim().replace(/\s+/g, ' ').slice(0, 300);
+"""
+
+# How many items Amazon's normal cart says it holds, and its Proceed to checkout button (marked).
+_OWN_CART_JS = "() => {" + _OTHER_CARTS_JS + r"""
+  const label = e => said(e) || (e.getAttribute('aria-labelledby') || '').split(' ')
+    .map(i => (document.getElementById(i) || {}).innerText || '').join(' ').trim();
+  document.querySelectorAll('[data-sellerpilot-checkout]').forEach(e => e.removeAttribute('data-sellerpilot-checkout'));
+  const go = [...document.querySelectorAll('#sc-buy-box-ptc-button input, input, button, a')]
+    .find(e => !other(e) && vis(e) && /^proceed to (?:amazon |retail )?checkout/i.test(label(e)));
+  if (go) go.setAttribute('data-sellerpilot-checkout', '1');
+  return { counts: [...new Set([...ownText().matchAll(/subtotal\s*\((\d+)\s+items?\)/gi)].map(m => +m[1]).filter(n => n))],
+    text: retail() };
+}"""
+
+# The cart as the page draws it. The first control that removes an item of the cart is marked with
+# data-sellerpilot-remove; items under "Saved for later" and in another cart of the account are not touched.
+_CART_JS = "() => {" + _OTHER_CARTS_JS + r"""
+  const saved = e => other(e) || !!e.closest('[id*="saved" i], [data-name*="saved" i], [data-itemtype="saved"]');
   const sketch = e => e.tagName.toLowerCase() + ['name', 'type', 'aria-label', 'data-action', 'class']
     .map(a => e.getAttribute(a) ? ` ${a}=${e.getAttribute(a).slice(0, 60)}` : '').join('');
   const parts = [...document.querySelectorAll('#sc-active-cart, #activeCartViewForm, [data-name="Active Items"], ' +
@@ -1023,11 +1085,14 @@ _CART_JS = r"""() => {
   const items = [...new Set(rows.map(e => {
     const t = e.querySelector('.sc-product-title, .a-truncate-full, a[href*="/dp/"], a[href*="/gp/product/"]');
     return e.dataset.asin + ' ' + ((t && t.textContent) || '').trim().replace(/\s+/g, ' ').slice(0, 50); }))];
-  const text = document.body.innerText;
+  const text = ownText(), none = !control && !rows.length && !/subtotal\s*\(\s*[1-9]/i.test(text);
   return {
     remove: control ? (said(control) || control.name || control.dataset.action || 'trash').slice(0, 80) : '',
-    empty: !control && !rows.length && !/subtotal\s*\(/i.test(text) &&
-      /your (?:amazon |shopping )*(?:cart|basket) is empty/i.test(text),
+    empty: none && /your [\w. ]{0,30}(?:cart|basket) is empty/i.test(text),
+    // Not said to be empty, but nothing in it and nothing to check out, next to another cart that is shown.
+    bare: none && others.length > 0 && !!document.querySelector('#sc-retail-cart-container, #sc-active-cart') &&
+      ![...document.querySelectorAll('[name="proceedToRetailCheckout"]')].some(e => !other(e) && vis(e)),
+    others, text: retail(),
     items: items.slice(0, 5),
     // For the bot's window: how the page is built, without texts or hidden values.
     drawn: [...new Set([...document.querySelectorAll('[id*="cart" i]')].filter(vis).map(e => '#' + e.id))].slice(0, 12)
