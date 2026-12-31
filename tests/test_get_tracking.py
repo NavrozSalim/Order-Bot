@@ -14,7 +14,7 @@ from vendors import tracking_ebay as ebay_js
 from vendors.base import ChallengeError
 from vendors.tracking_amazon import AmazonTracking, parse_tracking_page
 from vendors.tracking_ebay import EbayTracking, parse_package
-from vendors.tracking_pages import names_match, own_page
+from vendors.tracking_pages import arrival, names_match, own_page
 
 A1, A2 = "111-1111111-1111111", "111-2222222-2222222"
 E1 = "25-12345-67890"
@@ -140,6 +140,31 @@ def test_ebay_package_page(text, found):
     assert parse_package(text) == found
 
 
+@pytest.mark.parametrize("text, says", [
+    (UPS, "Arriving tomorrow"),
+    # the owner's pictures: an Amazon order that has not shipped, and an eBay order
+    ("Arriving Monday\nSee all orders\nOrdered\nOrdered\nShipped\nOut for delivery\nDelivered\nCancel order\n"
+     "Update delivery instructions\nBuy again", "Arriving Monday"),
+    ("SHIPPED TO YOU\nArrives by Mon, Jan 4 8:00pm\nElectric Silent Violin Fiddle 4/4 Size & Free Case", "Arrives by Mon, Jan 4 8:00pm"),
+    ("Arriving tomorrow by 10 PM\nUpdate delivery instructions", "Arriving tomorrow by 10 PM"),
+    ("Arriving today 2 PM - 6 PM\nOut for delivery", "Arriving today 2 PM - 6 PM"),
+    ("Arriving January 5 - January 8", "Arriving January 5 - January 8"),
+    ("Arriving Jan 5 - 8", "Arriving Jan 5 - 8"),
+    ("Now expected by Tuesday\nWas expected January 3\nOriginally expected Jan 2", "expected by Tuesday"),
+    ("Estimated delivery\nTue, Jan 5 - Fri, Jan 8\nPackage history\nUPS: 1Z999AA10123456784", "Estimated delivery Tue, Jan 5 - Fri, Jan 8"),
+    ("Estimated between Tue, Jan 5 and Fri, Jan 8 to 10001", "Estimated between Tue, Jan 5 and Fri, Jan 8"),
+    ("Your package was delivered on Wed, Dec 30, 2026 at 2:15 PM, signed by J. DOE", "delivered on Wed, Dec 30, 2026 at 2:15 PM"),
+    ("Delivered\nTue, Dec 30\nDelivered\nMonday, December 29", "Delivered Tue, Dec 30"),
+    ("Delivered\nYour package was left near the front door\n2:12 PM\nDelivered\nMonday, December 29", ""),    # the day before
+    (TBA, ""),
+    ("Delivery by Amazon\nTuesday, December 29\nPackage arrived at a carrier facility\nFREE delivery Tue, Jan 6", ""),
+    ("We will text you when it is delivered Tuesday\nIt could not be delivered Dec 30", ""),
+    ("", ""),
+])
+def test_arrival_day_in_the_shops_own_words(text, says):
+    assert arrival(text) == says
+
+
 def test_names():
     assert names_match("Jane Ann Doe", "jane DOE") is True
     assert names_match("Jane Doe", "John Smith") is False
@@ -167,6 +192,57 @@ def test_amazon_reads_every_package():
         ("found", "1Z999AA10123456784", "UPS", "yes"), ("found", "TBA316654872000", "Amazon", "yes"),
         ("not_shipped", None, None, None)]
     assert page.opened == [order_url(A1), SHIP + "1", SHIP + "2", SHIP + "3"]       # each package once
+    assert [r.get("arrival") for r in rows] == ["Arriving tomorrow", "", ""]
+
+
+def test_the_order_tells_the_day_when_the_page_of_its_only_package_does_not(ebay):
+    page = Page({order_url(A1): ("Arriving Tuesday", [("/progress-tracker/package/1",)]), SHIP + "1": TBA})
+    assert AmazonTracking(Shop()).read_order(page, A1)[0]["arrival"] == "Arriving Tuesday"
+    page = EbayPage({E1: [(TRACK + "1",)]}, {TRACK + "1": USPS}, newest=[E1])
+    page.text = "Order total $20\nEstimated delivery Tue, Jan 5"
+    assert EbayTracking(Shop()).read_order(page, E1)[0]["arrival"] == "Estimated delivery Tue, Jan 5"
+    page = EbayPage({E1: [(TRACK + "1",), (TRACK + "2",)]}, {TRACK + "1": USPS, TRACK + "2": "UPS: 1Z999AA10123456784\nDelivered Dec 30"},
+                    newest=[E1])
+    page.text = "Estimated delivery Tue, Jan 5"
+    assert [r["arrival"] for r in EbayTracking(Shop()).read_order(page, E1)] == ["", "Delivered Dec 30"]    # which package?
+
+
+def test_an_order_that_has_not_shipped_has_an_arrival_day_too(ebay):
+    page = Page({order_url(A1): ("Order", [("/progress-tracker/package/1",)]), SHIP + "1": "Arriving Monday\nOrdered\nShipped\nDelivered",
+                 order_url(A2): "Arriving Tuesday\nPreparing for shipment"})
+    for number, says in ((A1, "Arriving Monday"), (A2, "Arriving Tuesday")):
+        row, = AmazonTracking(Shop()).read_order(page, number)
+        assert (row["status"], row["arrival"]) == ("not_shipped", says)
+
+
+DETAILS = "https://order.ebay.com/ord/show?orderId=1"
+
+
+def test_ebay_order_details_are_opened_only_for_a_missing_arrival_day(ebay):
+    def read(package, tracks=1, listed="", details="SHIPPED TO YOU\nArrives by Mon, Jan 4 8:00pm", **kw):
+        page = EbayPage({E1: [(TRACK + "1",)] * tracks}, {TRACK + "1": package, DETAILS: details}, newest=[E1])
+        page.text, page.details = listed, DETAILS
+        row, = EbayTracking(Shop(**kw)).read_order(page, E1)
+        return row["status"], row["arrival"], page.opened[1:]
+    by = "Arrives by Mon, Jan 4 8:00pm"
+    assert read(USPS) == ("found", by, [TRACK + "1", DETAILS])
+    assert read(USPS + "\nDelivered Dec 30") == ("found", "Delivered Dec 30", [TRACK + "1"])
+    assert read(USPS, listed=by) == ("found", by, [TRACK + "1"])
+    assert read("", tracks=0) == ("not_shipped", by, [DETAILS])
+    assert read("", tracks=0, listed=by) == ("not_shipped", by, [])
+    assert read(USPS, details="Order details") == ("found", "", [TRACK + "1", DETAILS])
+
+
+def test_ebay_number_stays_when_the_order_details_ask_for_a_person(ebay):
+    page = EbayPage({E1: [(TRACK + "1",)]}, {TRACK + "1": USPS}, newest=[E1])
+    page.details, shop = DETAILS, Shop()
+
+    def guard(p):
+        if p.url == DETAILS:
+            raise ChallengeError("a check of the shop")
+    shop.guard = guard
+    row, = EbayTracking(shop).read_order(page, E1)
+    assert (row["status"], row["tracking_number"], row["arrival"]) == ("found", "9400111899223344556677", "")
 
 
 def test_amazon_button_without_an_address_is_clicked():
@@ -243,6 +319,7 @@ class EbayPage(Page):
         self.orders, self.searched, self.typed, self.context = orders, [], "", SimpleNamespace(pages=[self])
         self.newest, self.draws, self.has_button, self.box = newest, draws, button, box
         self.enter_works = self.button_works = True
+        self.text = self.details = ""      # of the order in the list: its words, and the address of its order details
         self.late = {}      # {order number: looks until its buttons are drawn}
 
     def evaluate(self, js, number=None):
@@ -260,13 +337,15 @@ class EbayPage(Page):
             self.late[number] -= 1
             return {"tracks": 0, "buttons": []}
         n = len(self.orders[number])
-        return {"tracks": n, "buttons": ["Track package"] * bool(n) + ["Leave feedback"]}
+        return {"tracks": n, "buttons": ["Track package"] * bool(n) + ["Leave feedback"], "text": self.text, "details": bool(self.details)}
 
     def locator(self, sel):
         if sel == "[data-orderbot-box]":
             return SimpleNamespace(first=Box(self))
         if sel == "[data-orderbot-go]":
             return SimpleNamespace(first="go")
+        if sel == "[data-orderbot-details]":
+            return SimpleNamespace(first=Button(self, self.details))
         i = int(sel.split("'")[1])
         return SimpleNamespace(first=Button(self, *self.orders[(self.searched or self.newest)[-1]][i]))
 
@@ -421,6 +500,7 @@ def test_run_reads_all_orders(tmp_path):
     assert code == 0 and page.closed
     assert [(r["order_ref"], r["vendor_order_number"], r["status"], r["tracking_number"]) for r in rows] == [
         ("a", A1, "found", "1Z999AA10123456784"), ("a", A2, "not_shipped", ""), ("b", "", "error", "")]
+    assert [r["arrival"] for r in rows] == ["Arriving tomorrow", "", ""] and rows[0]["read_at"].endswith("+00:00")
     log = (tmp_path / "out" / "tracking-log.txt").read_text(encoding="utf-8")
     assert "1 tracking number(s) read for 2 order(s)" in log and "Jane" not in log       # no customer names in the log
 

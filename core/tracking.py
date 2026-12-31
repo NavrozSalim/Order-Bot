@@ -1,4 +1,4 @@
-"""Get tracking on a one-click US buying laptop: read the tracking number of orders this laptop bought.
+"""Get tracking on a one-click US buying laptop: read the tracking number, carrier and arrival day of orders this laptop bought.
 
     python run_tracking.py --orders orders.xlsx --accounts-file accounts.json --account "AMH Amazon" --output-dir out
 
@@ -14,6 +14,7 @@ import logging
 import os
 import time
 import traceback
+from datetime import datetime, timezone
 from pathlib import Path
 
 import openpyxl
@@ -26,8 +27,9 @@ from .pipeline import _setup_logging, _where
 
 log = logging.getLogger("orderbot")
 
+# ``arrival``: the shop's own words ("Arriving tomorrow"); ``read_at`` (UTC) says which day "tomorrow" is.
 COLUMNS = ["order_ref", "invoice", "vendor_order_number", "status", "tracking_number", "carrier", "ship_name", "name_ok",
-           "error"]
+           "error", "arrival", "read_at"]
 SAVE_TRIES, SAVE_WAIT_S = 40, 0.5
 # Orders wait to be bought while this runs, often with nobody at the laptop: a sign-in or captcha gets less time here.
 HUMAN_MINUTES = 3
@@ -70,7 +72,7 @@ class ResultFile:
 
     def add(self, order, number, found):
         self.rows.append({**found, "order_ref": order["order_ref"], "invoice": order.get("invoice", ""),
-                          "vendor_order_number": number})
+                          "vendor_order_number": number, "read_at": datetime.now(timezone.utc).isoformat(timespec="seconds")})
 
     def save(self):
         wb = openpyxl.Workbook()
@@ -119,7 +121,8 @@ def read_all(orders, reader, page, results):
                     found = [{"status": "error", "error": f"order {number}: {type(e).__name__}: {str(e)[:200]}"}]
                 for r in found:
                     log.info("order %s %s -> %s %s", order.get("invoice") or "?", number, r["status"].upper(),
-                             " ".join(filter(None, (r.get("tracking_number"), r.get("carrier")))) or r.get("error", ""))
+                             " ".join(filter(None, (r.get("tracking_number"), r.get("carrier"), r.get("arrival"))))
+                             or r.get("error", ""))
             for r in found:
                 results.add(order, number, r)
         results.save()

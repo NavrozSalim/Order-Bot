@@ -318,11 +318,13 @@ up by hand (`run_agent.bat`) work as before.
   Before saving, nothing of the earlier customer may be left in the form, and the order page must show the customer's
   address. With names in `keep_addresses`, Amazon and eBay US also take the first address without such a name when none
   of the bot's own is in the list. Code: `vendors/typed_addresses.py`, `edit_typed_address` in the two US shops.
-- **Tracking** (`run_tracking.py`, `core/tracking.py`): the laptop also reads the tracking number and carrier of the
+- **Tracking** (`run_tracking.py`, `core/tracking.py`): the laptop also reads the tracking number, carrier and arrival day of the
   orders it bought, in the same browser and account, so nobody signs in anywhere else. Get tracking on the Orders page
   starts it, and the app does so by itself twice a day per order. At most 10 orders per job, and an order that waits to be
   bought always goes first. It opens the order's own page on Amazon, or finds the order in eBay's Purchases (searched
-  there when it is not one of the newest), and opens each Track package page; nothing is bought or changed. A sign-in or
+  there when it is not one of the newest), and opens each Track package page; nothing is bought or changed. The arrival day
+  is sent in the shop's own words ("Arriving Monday", "Arrives by Mon, Jan 4 8:00pm"), also for an order that has not
+  shipped, and the app works out the date; eBay's order details are opened only when no other page shows it. A sign-in or
   captcha gets 3 minutes, then that job stops and the orders are tried again later. Readers: `vendors/tracking_amazon.py`,
   `vendors/tracking_ebay.py`. The AU Tracking Bot is its own repo and does not use them. The first real eBay try
   (2026-12-31) could not read, probably because the bot did not wait for eBay to draw the page; the new way is not yet
