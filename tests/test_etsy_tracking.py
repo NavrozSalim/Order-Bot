@@ -1,7 +1,8 @@
 """Upload tracking to Etsy on a fetch laptop, with a stand-in orders page (no Chrome): the list with several orders and, on
-top of it, the panel of the order in the address, as Etsy does it since December 2026. The names in the form are those of
-Etsy's help page."""
+top of it, the panel of the order in the address, as Etsy does it since December 2026. The form is the real one (seen
+2026-12-31): its lists have no name and the number box is called '[object Object]'."""
 import re
+from dataclasses import replace
 
 import openpyxl
 import pytest
@@ -41,19 +42,20 @@ class Page:
     list) or 'icon' (a Complete order button on every order of the list). ``saves``: what Complete order in the form does."""
 
     def __init__(self, way="panel", saves="yes", listed=(OTHER, ORDER, "4200000003"), states=("open",), shown="", done=False,
-                 fills=True, picks=True, types=True, form_in="end", box="Tracking number", carriers=CARRIERS, only_mouse=False,
-                 panel_after=0, check_in_form=0, closes_on_save=False):
+                 fills=True, picks=True, types=True, form_in="end", box="[object Object]", hint="", names=False, carriers=CARRIERS,
+                 lists="select", label="Tracking number", first="FedEx", guesses="", dead_clicks=0, only_mouse=False,
+                 panel_after=0, check_in_form=0, closes_on_save=False, form_order=None):
         self.__dict__.update({k: v for k, v in locals().items() if k != "self"})
         self.states = list(states)
         self.form = self.list_open = self.menu = self.gone = self.closed = False
-        self.carrier, self.number, self.said = carriers[0], "", ""
-        self.urls, self.clicks, self.waited, self.saved, self.looks = [], [], 0, [], 0
+        self.carrier, self.number, self.said = first, "", ""
+        self.urls, self.clicks, self.waited, self.saved, self.looks, self.carrier_box = [], [], 0, [], 0, None
 
     # ---- the page
     def open(self, url):
         self.urls.append(url)
         self.form = self.list_open = self.menu = False
-        self.said, self.looks = "", 0
+        self.said, self.looks, self.carrier, self.number = "", 0, self.first, ""
         self.address = re.search(r"/sold(/completed)?\?order_id=(\d+)$", url)
 
     @property
@@ -92,11 +94,33 @@ class Page:
 
     def form_box(self):
         options = [Box(kind="other", name=c) for c in self.carriers] if self.list_open else []
-        return Box(text("Complete order"), Box(kind="combobox", name="Ship date", value="Today"),
-                   Box(kind="edit", name="Note to buyer"),
-                   Box(*options, kind="combobox", name="Shipping carrier", value=self.carrier),
-                   Box(kind="edit", name=self.box, value=self.number), button("Preview buyer notification"),
-                   *([text(self.said)] if self.said else []), Box(button("Cancel"), button("Complete order")))
+        if self.lists == "select":
+            ship = Box(kind="combobox", name="Ship date" * self.names, value="Thu Dec 31")
+            carrier = Box(*options, kind="combobox", name="Shipping carrier" * self.names, value=self.carrier)
+        else:       # a button that opens a list at the end of the page, named by the star of its label
+            ship = Box(text("Thu Dec 31"), kind="button")
+            carrier = Box(text(self.carrier), kind="button", name="*")
+        after = Box(*options, kind="other") if options and self.lists != "select" else None
+        self.carrier_box = carrier
+        return Box(Box(kind="other", name="Complete 1 order"), text("Make sure the carrier receives any orders you plan to ship"),
+                   Box(kind="link", name="Get shipping labels"), Box(text("Ship date"), ship),
+                   Box(text("Note to buyer"), button("Saved notes"), button("Add note")), text("Order"),
+                   text("Add shipment details so buyers can track their order. Tracking is required."),
+                   Box(Box(text("Jane Roe"), text("1 item, $10.00")),
+                       Box(Box(text("Shipping carrier"), text("*")), carrier),
+                       Box(Box(Box(text(self.label)), text("*")),
+                           Box(kind="edit", name=self.box, value=self.number)),
+                       button("This order doesn\u2019t have tracking")),
+                   *([text(self.said)] if self.said else []),
+                   Box(button("Cancel"), Box(kind="checkbox", name="Email me a copy of this notification"),
+                       button("Preview buyer notification"), button("Complete order")), *([after] if after else []))
+
+    @property
+    def shown_address(self):    # Etsy writes its own address for the opened order
+        if self.address[1]:
+            return self.urls[-1]
+        order = self.form and self.form_order or self.address[2]
+        return f"https://www.etsy.com/your/orders/sold/new?order_id={order}&search_query={order}"
 
     def look(self):
         if self.gone:
@@ -107,7 +131,8 @@ class Page:
             self.check_in_form -= self.form
             self.form = False
             return View(self.urls[-1], "etsy.com", (Node("text", "Verification required. Slide right to complete the puzzle"),))
-        return View(self.urls[-1], "Orders", tuple(self.root().nodes()))
+        nodes = [replace(n, hint=self.hint) if n.kind == "edit" and n.name == self.box else n for n in self.root().nodes()]
+        return View(self.shown_address, "Orders", tuple(nodes))
 
     def around(self, node, found):
         part = node.element
@@ -121,7 +146,8 @@ class Page:
     def press(self, node, mouse=False):
         owner = et.orders_in(self.around(node, et.orders_in))
         self.clicks.append((node.name, *sorted(owner)) if node.name in ("Update progress",) else node.name)
-        if node.kind == "combobox":
+        if node.kind == "combobox" or node.element is self.carrier_box:
+            assert node.element is self.carrier_box, "another list than the carrier's"
             self.list_open = not self.list_open
         elif node.name == "Update progress":
             assert owner == {ORDER}
@@ -129,6 +155,8 @@ class Page:
         elif node.name == "Complete order" and not self.form:
             assert self.menu or owner == {ORDER}, "the button of another order"
             self.form, self.menu = mouse or not self.only_mouse, False
+        elif node.name == "Complete order" and self.dead_clicks:
+            self.dead_clicks -= 1
         elif node.name == "Complete order":
             self.saved.append((self.carrier, self.number))
             self.gone = self.closes_on_save
@@ -149,7 +177,7 @@ class Page:
     def fill(self, node, words):
         assert node.name == self.box
         if self.fills:
-            self.number = words
+            self.number, self.carrier, self.guesses = words, self.guesses or self.carrier, ""
 
     def type_keys(self, node, words):
         if not self.types:
@@ -193,13 +221,21 @@ def test_the_number_is_put_on_its_own_order_and_checked(tmp_path):
     assert (status, note, result) == ("verified", f"Etsy shows {NUMBER}, USPS", (1, ""))
     assert page.urls == [f"https://www.etsy.com/your/orders/sold?order_id={ORDER}",
                          f"https://www.etsy.com/your/orders/sold/completed?order_id={ORDER}"]
-    assert page.clicks == ["Complete order", "Shipping carrier", "Complete order"] and page.saved == [("USPS", NUMBER)]
+    assert page.clicks == ["Complete order", "", "Complete order"] and page.saved == [("USPS", NUMBER)]
+
+
+def test_the_carrier_that_etsy_shows_already_is_left_alone(tmp_path):
+    page = Page()
+    [(status, _)], _ = upload(tmp_path, page, order(courier="FedEx"))
+    assert status == "verified" and page.clicks == ["Complete order"] * 2 and page.saved == [("FedEx", NUMBER)]
 
 
 @pytest.mark.parametrize("options", [
     {"way": "menu"}, {"way": "icon"}, {"way": "menu", "form_in": "panel"}, {"form_in": "panel"}, {"panel_after": 5},
     {"picks": False}, {"fills": False}, {"only_mouse": True}, {"way": "menu", "only_mouse": True},
-    {"box": "Tracking information"}, {"listed": (ORDER,)}, {"check_in_form": 1}])
+    {"names": True, "box": "Tracking number"}, {"box": "Tracking information", "label": ""}, {"listed": (ORDER,)},
+    {"check_in_form": 1}, {"lists": "button"}, {"label": "", "hint": "Enter tracking number"}, {"first": "Select a carrier"},
+    {"guesses": "UPS"}])
 def test_other_ways_to_the_same_result(tmp_path, options):
     page = Page(**options)
     [(status, note)], _ = upload(tmp_path, page)
@@ -225,12 +261,14 @@ def test_a_number_that_is_there_already_is_not_added_again(tmp_path, done):
     ({"shown": "1Z999AA10123456784", "done": True}, {}, "found order 4200000001 on Etsy, but not its Complete order"),
     ({"way": "none", "listed": (OTHER, "4200000003")}, {}, "did not show order 4200000001"),
     ({"way": "none", "listed": (OTHER, ORDER)}, {}, "not its Complete order button"),
-    ({}, {"courier": "OnTrac"}, "'OnTrac' could not be chosen.*it shows 'Select a carrier'"),
+    ({}, {"courier": "OnTrac"}, "'OnTrac' could not be chosen.*it shows 'FedEx'"),
+    ({"lists": "button"}, {"courier": "OnTrac"}, "'OnTrac' could not be chosen.*it shows 'FedEx'"),
+    ({"form_order": OTHER}, {}, "can be another order's"),
     ({"picks": False, "types": False}, {}, "'USPS' could not be chosen"),
     ({"fills": False, "types": False}, {}, "number could not be typed"),
     ({"way": "stuck menu"}, {}, "form did not open, or is not the one"),
-    ({"box": "Parcel code"}, {}, "form did not open, or is not the one"),
-    ({"way": "menu", "box": "Parcel code"}, {}, "form did not open, or is not the one"),
+    ({"box": "Parcel code", "label": "Parcel"}, {}, "form did not open, or is not the one"),
+    ({"way": "menu", "box": "Parcel code", "label": "Parcel"}, {}, "form did not open, or is not the one"),
     ({}, {"invoice": "42"}, "is not an order number of Etsy"), ({}, {"number": "123"}, "too short")])
 def test_nothing_is_saved_when_something_is_not_right(tmp_path, options, row, why):
     page = Page(**options)
@@ -257,6 +295,15 @@ def test_after_the_click_it_is_never_called_not_uploaded(tmp_path, options, why)
     assert why in note and "Look at the order on Etsy before you try again" in note
 
 
+def test_a_click_that_did_nothing_is_made_once_more_with_the_mouse(tmp_path):
+    page = Page(dead_clicks=1)
+    [(status, _)], _ = upload(tmp_path, page)
+    assert status == "verified" and page.saved == [("USPS", NUMBER)]
+    page = Page(dead_clicks=9)
+    [(status, note)], _ = upload(tmp_path, page)
+    assert status == "not_verified" and page.dead_clicks == 7 and "the click did nothing" in note
+
+
 def test_a_sign_in_page_stops_it_and_a_human_check_is_waited_for(tmp_path, capsys):
     page = Page(states=["signed out"])
     rows, (done, stopped) = upload(tmp_path, page, order("r1"), order("r2", OTHER))
@@ -276,9 +323,13 @@ def test_a_sign_in_page_stops_it_and_a_human_check_is_waited_for(tmp_path, capsy
 
 
 def test_no_buyer_in_the_bots_window(tmp_path, capsys):
-    upload(tmp_path, Page(box="Parcel code"))
+    upload(tmp_path, Page(box="Parcel code", label="Parcel"))
     said = capsys.readouterr().out
-    assert "edit 'Parcel code'" in said and "Ann Lee" not in said
+    assert "edit 'Parcel code'" in said
+    upload(tmp_path, Page(), order(courier="OnTrac"))
+    said += capsys.readouterr().out
+    assert "in the form: text 'Shipping carrier', text '*', combobox '' = 'FedEx'" in said and "DHL Express" in said
+    assert "Ann Lee" not in said and "Jane Roe" not in said
 
 
 def test_the_agent_uses_the_etsy_profile_of_the_laptop(tmp_path):

@@ -1,6 +1,8 @@
 """Upload tracking to Etsy: the order -> Complete order -> Shipping carrier, Tracking number -> Complete order
 (https://help.etsy.com/hc/en-us/articles/115015774228-How-to-Add-Tracking-and-Complete-an-Order). In the list of orders,
-Complete order is in the menu of the order's Update progress button. Ship date and the note stay as Etsy sets them.
+Complete order is in the menu of the order's Update progress button. Ship date and the note stay as Etsy sets them. On the
+real form (seen 2026-12-31) the number box is called '[object Object]' and the lists have no name, so both are found by the
+words above them.
 
 Since December 2026 Etsy opens one order at ``?order_id=<number>``, in a panel on top of the list, so the page shows other
 orders too. A button counts as this order's only when the smallest part of the page around it that has an order number has
@@ -9,6 +11,7 @@ that name is pressed again once something on the page changed. The steps and the
 """
 import re
 from collections import Counter
+from urllib.parse import parse_qs
 
 from . import etsy_portal
 from .upload_tracking import FORM_SECONDS, PUSH, NotUploaded, Shop, shows
@@ -49,7 +52,7 @@ class Etsy(Shop):
     name = "Etsy"
     portal = etsy_portal
     order_number = re.compile(r"\d{8,12}")
-    save = re.compile(r"^\s*complete order\s*$", re.I)
+    save = re.compile(r"^\s*complete (?:1 )?order\s*$", re.I)
     pause = (6000, 14000)
     ready_seconds = 30
 
@@ -57,16 +60,12 @@ class Etsy(Shop):
         return etsy_portal.etsy_chrome(root)
 
     def is_this_order(self, page, view, order):
-        """The form was opened by this order's own button. When the form names one order, it must be this one."""
+        """The form was opened by this order's own button. When the address or the form names one order, it must be this one."""
         box = self.number_box(view)
+        if order not in parse_qs(etsy_portal._address(view).query).get("order_id", [order]):
+            return False
         named = owners(page, box) if box is not None else set()
         return box is not None and (order in named or len(named) != 1)
-
-    def form_nodes(self, page, view, box):
-        """Only the form: the panel under it has a Complete order button too."""
-        if box is None:
-            return ()
-        return page.around(box, lambda nodes: any(n.kind in PUSH and self.save.search(n.name) for n in nodes))
 
     def way_in(self, page, view, order, names=(COMPLETE, PROGRESS)):
         """This order's own Complete order button, else its Update progress button; None when the page has neither."""

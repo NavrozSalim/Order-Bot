@@ -12,7 +12,9 @@ Like the fetch it never types a password and never solves a captcha: it waits fo
 import random
 import re
 import time
+from dataclasses import replace
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import openpyxl
 
@@ -23,6 +25,8 @@ from .portal import PortalError
 FORM_SECONDS = 15       # the form opens after the click
 SAVED_SECONDS = 45      # the shop saves the number and closes the form
 ASK_TIMES = 3           # for a sign-in or a check, for one order
+LABEL_NEAR = 20         # how far above a box its label is, in things on the page
+NO_EFFECT = "the click did nothing: the form stayed as it was"
 COLUMNS = ["order_ref", "invoice", "tracking_number", "upload_status", "upload_note"]
 PUSH = ("button", "link")
 SEARCH = re.compile(r"search", re.I)
@@ -61,6 +65,9 @@ class Shop:
     order_number = re.compile(r"\d{4,}")
     carrier = re.compile(r"shipping (?:provider|carrier)|carrier", re.I)
     number = re.compile(r"tracking\s*(?:number|#|info)", re.I)
+    # The words above the list and the box, for a form that gives them no name (Etsy calls its box '[object Object]').
+    carrier_label = re.compile(r"^\s*(?:shipping\s+)?(?:provider|carrier)\W*$", re.I)
+    number_label = re.compile(r"^\s*tracking\s*(?:number|#|info(?:rmation)?)\W*$", re.I)
     save = None             # the button that saves the form
     pause = (3000, 7000)    # between two orders
     ready_seconds = 45
@@ -88,22 +95,64 @@ class Shop:
         """The last look before the click."""
         raise NotImplementedError
 
+    def box_at(self, nodes):
+        """Where the box for the number is: by its name, by the grey words in it, else by the words above it. None without one."""
+        boxes = [i for i, n in enumerate(nodes) if n.kind == "edit" and not SEARCH.search(f"{n.name} {n.hint}")]
+
+        def under_label(i):
+            for n in reversed(nodes[max(0, i - LABEL_NEAR):i]):
+                if n.kind in ("edit", "combobox"):
+                    return False
+                if self.number_label.search(n.name):
+                    return True
+            return False
+        for ours in (lambda i: self.number.search(nodes[i].name), lambda i: self.number.search(nodes[i].hint), under_label):
+            found = next((i for i in boxes if ours(i)), None)
+            if found is not None:
+                return found
+        return None
+
     def number_box(self, view):
-        return next((n for n in view.nodes if n.kind == "edit" and self.number.search(n.name) and not SEARCH.search(n.name)), None)
+        at = self.box_at(view.nodes)
+        return None if at is None else view.nodes[at]
+
+    def carrier_at(self, nodes):
+        """Where the carrier list is: by its name, else the first one under the words "Shipping carrier", else the last one
+        above the number box. It can also be a button that opens a list. The page's search box can be a list too."""
+        end = self.box_at(nodes) or 0
+        lists = [i for i, n in enumerate(nodes) if n.kind == "combobox" and not SEARCH.search(n.name)]
+        named = next((i for i in lists if self.carrier.search(nodes[i].name)), None)
+        if named is not None:
+            return named
+        label = next((i for i in reversed(range(end)) if nodes[i].kind not in ("combobox", "edit")
+                      and self.carrier_label.search(nodes[i].name)), None)
+        if label is not None:
+            under = [i for i in lists if label < i < end] or [
+                i for i in range(label + 1, end) if nodes[i].kind == "button" and self.words_on(nodes, i, end)]
+            return under[0] if under else None
+        return next((i for i in reversed(lists) if i < end), None)
+
+    def words_on(self, nodes, at, end):
+        """The words on a button that has another name ('*'): the first ones after it, when they are not the next label."""
+        words = next((n.name for n in nodes[at + 1:end] if n.kind in ("text", "other") and n.name.strip(" *")), "")
+        return "" if self.number_label.search(words) else words
+
+    def parts(self, nodes):
+        """(the carrier list, the number box, the buttons below it that save); None for a part that is not there."""
+        box, at = self.box_at(nodes), self.carrier_at(nodes)
+        if box is None:
+            return None, None, []
+        provider = None if at is None else nodes[at]
+        if provider is not None and provider.kind == "button":
+            provider = replace(provider, value=self.words_on(nodes, at, box))
+        return provider, nodes[box], [n for n in nodes[box + 1:] if n.kind in PUSH and self.save.search(n.name)]
 
     def form(self, page, view):
-        """(the carrier list, the number box, the buttons that save) of the open form; None for a part that is not there."""
+        """The parts of the open form: of the smallest part of the page around the number box that has them all, because the
+        page behind the form can have a button with the same name."""
         box = self.number_box(view)
-        nodes = self.form_nodes(page, view, box)
-        above = nodes[:next((i for i, n in enumerate(nodes) if n.kind == "edit" and box and n.name == box.name), 0)]
-        # The list with that name, else the one right above the number box. The page's search box can be a list too.
-        lists = [n for n in above if n.kind == "combobox" and not SEARCH.search(n.name)]
-        provider = next((n for n in nodes if n.kind == "combobox" and self.carrier.search(n.name)), None)
-        return (provider or (lists[-1] if lists else None), box,
-                [n for n in nodes if n.kind in PUSH and self.save.search(n.name)])
-
-    def form_nodes(self, page, view, box):
-        return view.nodes
+        around = page.around(box, lambda nodes: all(self.parts(nodes))) if box is not None else ()
+        return self.parts(around or view.nodes)
 
     # ---- the page ---------------------------------------------------------------------------------------
 
@@ -118,6 +167,14 @@ class Shop:
         names = list(dict.fromkeys(f"{n.kind} '{n.name[:40]}'" for n in view.nodes if n.name and not NAMES_A_BUYER.search(n.name)
                                    and n.kind in ("button", "combobox", "edit", "menuitem", "radio", "checkbox")))
         self.say(f"{view.note or f'{len(view.nodes)} things read on the page'}: {', '.join(names[:40]) or 'none'}")
+        # What is under the words of the form, also without a name. The buyer is above or below that.
+        at = [[i for i, n in enumerate(view.nodes) if label.search(n.name)]
+              for label in (self.carrier_label, self.number_label)]
+        if all(at):
+            start = max((i for i in at[0] if i < at[1][-1]), default=at[1][-1])
+            near = [f"{n.kind} '{n.name[:30]}'" + (f" = '{n.value[:30]}'" if n.kind == "combobox" else "")
+                    for n in view.nodes[start:at[1][-1] + 6]]
+            self.say(f"at {urlsplit(view.url).path}, in the form: {', '.join(near[:40])}")
 
     def not_done(self, state):
         return PortalError(f"{self.portal.PROBLEMS.get(state, state)}. Finish it in Chrome on the laptop{self.sign_in_tip}, then "
@@ -180,20 +237,25 @@ class Shop:
             box = self.form(page, v)[0]
             return box is not None and norm(box.value) == norm(wanted)
 
-        options = []
+        listed = []
         for way in ("pick", "pick", "type"):
             if chosen(view):
                 return view
             provider = self.form(page, view)[0]
-            if provider is None:
-                break
-            if way == "pick":
+            if provider is None:        # the page changed while it was read
+                pass
+            elif way == "pick":
+                before = {n.name for n in view.nodes}
                 page.press(provider)
                 page.wait_for_timeout(1000)
                 view = self.look(page)
-                start = next((i for i, n in enumerate(view.nodes) if n.kind == "combobox" and n.name == provider.name), 0)
-                options = [n for n in view.nodes[start + 1:] if n.kind in ("other", "menuitem", "text") and n.name]
-                option = next((n for n in options if norm(n.name) == norm(wanted)), None)
+                nodes, start = view.nodes, (self.carrier_at(view.nodes) or 0) + 1
+                option = next((n for kind in ("other", "menuitem", "radio", "button", "text") for n in nodes[start:]
+                               if n.kind == kind and norm(n.name) == norm(wanted)), None)
+                box = self.box_at(nodes) or 0
+                # For the bot's window: what is between the list and the number box, and what came with the click.
+                listed += [n.name[:30] for i, n in enumerate(nodes) if n.name
+                           and n.kind in ("other", "menuitem", "radio", "text") and (start <= i < box or n.name not in before)]
                 if option is not None:
                     page.pick(option)
             else:
@@ -204,8 +266,7 @@ class Shop:
             return view
         now = self.form(page, view)[0]
         self.what_is_there(view)
-        listed = list(dict.fromkeys(n.name[:30] for n in options[:40]))
-        self.say(f"in the carrier list: {', '.join(listed) or 'nothing read'}")
+        self.say(f"in the carrier list: {', '.join(list(dict.fromkeys(listed))[:40]) or 'nothing read'}")
         raise NotUploaded(f"The carrier '{wanted}' could not be chosen in {self.name}'s list of carriers (it shows "
                           f"'{now.value if now else '?'}'). If {self.name} calls it something else, set the name in Upload "
                           "tracking, Couriers. The bot's window on the laptop shows the names in the list.")
@@ -223,7 +284,7 @@ class Shop:
                 return view
         raise NotUploaded(f"The tracking number could not be typed in {self.name}'s form.")
 
-    def wait_saved(self, page, before):
+    def wait_saved(self, page, before, number):
         """After the click: '' when the form closed, else what the shop says in it. ``before``: the words that were there
         already. The page is not left while the shop can still be saving."""
         last = ""
@@ -238,9 +299,51 @@ class Shop:
             if said and said == last:
                 return said
             last = said
-        return "the form stayed open"
+        box = self.number_box(view)
+        return NO_EFFECT if box is not None and norm(box.value) == norm(number) else "the form stayed open"
 
     # ---- one order --------------------------------------------------------------------------------------
+
+    def not_right(self, page, view, order, carrier, number):
+        """What is not right in the form, in words; '' when it can be saved. And the button that saves it."""
+        picked, box, save = self.form(page, view)
+        wrong = []
+        if not self.is_this_order(page, view, order):
+            wrong.append(f"the page can be another order's ({urlsplit(view.url).path})")
+        if picked is None or norm(picked.value) != norm(carrier):
+            wrong.append(f"the carrier is '{picked.value if picked else '?'}'")
+        if box is None or norm(box.value) != norm(number):
+            wrong.append(f"the number is '{box.value if box else '?'}'")
+        if len(save) != 1:
+            wrong.append(f"{len(save)} buttons to save it")
+        return ", ".join(wrong), save
+
+    def filled_form(self, page, order, carrier, number):
+        """Open the order and fill in its form. Returns (the page with it, the button that saves it), or None when the shop
+        shows the number already."""
+        for asked in range(ASK_TIMES + 1):
+            try:
+                view = self.open_order(page, order, number)
+                if shows(view, number):
+                    return None
+                view = self.open_form(page, view, order)
+                view = self.choose_carrier(page, view, carrier)
+                view = self.fill_number(page, view, number)
+                view = self.choose_carrier(page, view, carrier)     # a shop can guess another one from the number
+                for _ in range(5):      # everything once more, right before the only click that counts
+                    wrong, save = self.not_right(page, view, order, carrier, number)
+                    if not wrong:
+                        return view, save[0]
+                    page.wait_for_timeout(1000)
+                    view = self.look(page)
+                self.what_is_there(view)
+                raise NotUploaded(f"{self.name}'s form did not show the right order, carrier and number just before saving: "
+                                  f"{wrong}.")
+            except PersonNeeded as e:       # in the middle of it; nothing is saved yet, so it starts from the order again
+                if asked == ASK_TIMES:
+                    raise self.not_done(e.state) from None
+                if e.state != "please wait":    # open_order waits for that one itself
+                    self.person(page, e.state)
 
     def upload_one(self, page, order, carrier, number):
         """Put one number on one order. Returns (upload_status, note)."""
@@ -248,36 +351,29 @@ class Shop:
             raise NotUploaded(f"'{order}' is not an order number of {self.name}.")
         if len(norm(number)) < 6 or not carrier:
             raise NotUploaded("The number is too short or the carrier is missing.")
-        for asked in range(ASK_TIMES + 1):
-            try:
-                view = self.open_order(page, order, number)
-                if shows(view, number):
-                    return "already", f"{self.name} already shows {number}"
-                view = self.open_form(page, view, order)
-                view = self.choose_carrier(page, view, carrier)
-                view = self.fill_number(page, view, number)
-                picked, box, save = self.form(page, view)   # everything once more, right before the only click that counts
-                break
-            except PersonNeeded as e:       # in the middle of it; nothing is saved yet, so it starts from the order again
-                if asked == ASK_TIMES:
-                    raise self.not_done(e.state) from None
-                if e.state != "please wait":    # open_order waits for that one itself
-                    self.person(page, e.state)
-        if not (self.is_this_order(page, view, order) and picked is not None and norm(picked.value) == norm(carrier)
-                and box is not None and norm(box.value) == norm(number) and len(save) == 1):
-            self.what_is_there(view)
-            raise NotUploaded(f"{self.name}'s form did not show the right order, carrier and number just before saving.")
-        page.press(save[0])
-        said = ""
+        ready = self.filled_form(page, order, carrier, number)
+        if ready is None:
+            return "already", f"{self.name} already shows {number}"
+        said, shown = "", ("verified", f"{self.name} shows {number}, {carrier}")
         try:                                # from here on it can be on the shop, whatever goes wrong
-            said = self.wait_saved(page, {n.name for n in view.nodes})
-            for wait in (0, 8000):
-                page.wait_for_timeout(wait)
-                if shows(self.saved_order(page, order, number), number):
-                    return "verified", f"{self.name} shows {number}, {carrier}"
+            for mouse in (False, True):
+                view, save = ready
+                self.say(f"clicking {save.name}{' with the mouse' if mouse else ''}")
+                page.press(save, mouse)
+                said = self.wait_saved(page, {n.name for n in view.nodes}, number)
+                for wait in (0, 8000):
+                    page.wait_for_timeout(wait)
+                    if shows(self.saved_order(page, order, number), number):
+                        return shown
+                # Once more only when the first click did nothing at all and the order, opened again, has no number.
+                if mouse or said != NO_EFFECT:
+                    break
+                ready = self.filled_form(page, order, carrier, number)
+                if ready is None:
+                    return shown
         except PortalError as e:
             said = said or str(e)
-        return "not_verified", (f"{save[0].name} was clicked, but {self.name} does not show the number"
+        return "not_verified", (f"{save.name} was clicked, but {self.name} does not show the number"
                                 f"{f' ({said[:150]})' if said else ' yet'}. Look at the order on {self.name} before you try again.")
 
     def upload(self, orders, result_file, root=ROOT, chrome=None, stop=lambda: False, saved=lambda: None):

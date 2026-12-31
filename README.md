@@ -272,7 +272,12 @@ laptop awake and unlocked) and **<account> Reverb sign-in** (opens Reverb in tha
     or in the menu of the order's Update progress button), Shipping carrier, Tracking number, Complete order. The page also
     shows other orders: a button counts only when the nearest order number around it is this order's. Ship date and note stay
     as Etsy sets them. The orders extension is not used for this.
-  - Both forms are taken from the shops' help pages; the first real try (one order each) is still open.
+    On the real form the number box has a broken name ('[object Object]') and the lists have none, so the bot finds them by
+    the words above them.
+  - Reverb's form can be on a page of its own. It counts as this order's because the bot opened it with the only Add Tracking
+    Info button of this order's page; an address with another order's number is refused.
+  - When the click on the last button did nothing at all, the bot opens the order again and clicks once more, with the mouse.
+  - First real tries on 2026-12-31: both stopped before the last click, for the reasons above. The next try is open.
 - **Etsy:** Etsy gives no orders file, so the extension in `etsy-extension` reads `etsy.com/your/orders/sold`, opens the
   orders that lack details one after the other, and saves them as a CSV. The bot presses Etsy's **New** tab, then the
   extension's button, and reads the line next to it (`core/etsy_portal.py`). An order without a full address, SKU or price is left out, and the

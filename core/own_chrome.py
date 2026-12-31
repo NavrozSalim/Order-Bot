@@ -33,6 +33,7 @@ CLOSED = "The Chrome window the bot opened was closed. Click Fetch again."
 KINDS = {50000: "button", 50002: "checkbox", 50003: "combobox", 50004: "edit", 50005: "link", 50011: "menuitem",
          50013: "radio", 50019: "tab", 50020: "text", 50030: "document", 50031: "button"}
 P_TYPE, P_NAME, P_VALUE, P_SELECTED, P_TOGGLE, P_OLD_VALUE, P_OLD_STATE = 30003, 30005, 30045, 30079, 30086, 30093, 30096
+P_HINT = 30013
 FEW = 10                # a page with fewer things than this was not read: Chrome gave only its outer shell
 ELEMENT, DESCENDANTS, SUBTREE = 1, 4, 7
 
@@ -44,6 +45,7 @@ class Node:
     value: str = ""         # a link's or a document's address, a text box's text
     on: bool = False        # a radio button or a checkbox that is ticked
     element: object = field(default=None, compare=False, repr=False)
+    hint: str = ""          # the grey words in an empty text box
 
 
 @dataclass(frozen=True)
@@ -167,7 +169,7 @@ class Desktop:
         cache = self.uia.CreateCacheRequest()
         if inside:
             cache.TreeFilter = self.uia.RawViewCondition
-        for prop in (P_TYPE, P_NAME, P_VALUE, P_SELECTED, P_TOGGLE, P_OLD_VALUE, P_OLD_STATE):
+        for prop in (P_TYPE, P_NAME, P_VALUE, P_SELECTED, P_TOGGLE, P_OLD_VALUE, P_OLD_STATE, P_HINT):
             cache.AddProperty(prop)
         want = self.uia.CreateTrueCondition() if kind_id is None else self.uia.CreatePropertyCondition(P_TYPE, kind_id)
         found = element.FindAllBuildCache(scope, want, cache)
@@ -178,7 +180,7 @@ class Desktop:
             out.append(Node(kind=KINDS.get(get(P_TYPE), "other"), name=str(get(P_NAME) or "").strip(),
                             value=str(get(P_VALUE) or get(P_OLD_VALUE) or "").strip(),
                             on=get(P_SELECTED) is True or get(P_TOGGLE) == 1 or bool((get(P_OLD_STATE) or 0) & 0x10),
-                            element=e))
+                            element=e, hint=str(get(P_HINT) or "").strip()))
         return out
 
     def wake(self, hwnd):

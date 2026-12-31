@@ -22,7 +22,9 @@ class Page:
     """Reverb's page of one order. ``saves``: what Add Tracking does ('yes', 'late', 'no', or the words of a refusal)."""
 
     def __init__(self, order=ORDER, states=("open",), saves="yes", shown="", openers=1, picks=True, fills=True, types=True,
-                 label="Shipping Provider", words=(), carriers=CARRIERS, only_mouse=False, closes_on_save=False):
+                 label="Shipping Provider", words=(), carriers=CARRIERS, only_mouse=False, closes_on_save=False, form_page="",
+                 more_buttons=0, dead_clicks=0):
+        self.form_page, self.more_buttons, self.dead_clicks = form_page, more_buttons, dead_clicks
         self.order, self.states, self.saves, self.shown = order, list(states), saves, shown
         self.openers, self.picks, self.fills, self.types = openers, picks, fills, types
         self.label, self.words, self.carriers = label, words, carriers
@@ -48,7 +50,14 @@ class Page:
             return View(self.urls[-1], "Reverb", (Node("text", "Are you human?"),))
         if self.state == "orders":      # an order of another shop: Reverb shows the list instead
             return View(ORDERS_URL, "My orders", (Node("text", "My Orders"), Node("button", "Add Tracking Info")))
-        nodes = [Node("document", "Order", self.urls[-1]), Node("combobox", "Search Reverb.com"),
+        url = f"https://reverb.com{self.form_page}" if self.form and self.form_page else self.urls[-1]
+        if self.form and self.form_page:    # a page of its own, without the order's number
+            nodes = [Node("document", "Ship", url), Node("combobox", "Search Reverb.com"), Node("text", "Protect Your Gear"),
+                     Node("button", "Get a Reverb Shipping Label"), Node("link", "Learn More"),
+                     *[Node("link", "Add Tracking")] * self.more_buttons, *self.form_nodes(), Node("text", "To Address"),
+                     Node("text", "Ann Lee"), Node("edit", "Your Email"), Node("button", "Subscribe")]
+            return View(url, "Ship", tuple(nodes))
+        nodes = [Node("document", "Order", url), Node("combobox", "Search Reverb.com"),
                  Node("text", f"Order #{self.order}"), Node("text", "Signature required")]
         nodes += [Node("text", w) for w in self.words]
         if self.shown:
@@ -57,14 +66,22 @@ class Page:
             for _ in range(self.openers):
                 nodes += [Node("button", "Add Tracking Info"), Node("text", "Add Tracking Info")]
         if self.form:
-            nodes += [Node("text", "Add Tracking Information"), Node("combobox", self.label, self.provider)]
-            nodes += [Node("other", c) for c in self.carriers] if self.list_open else []
-            nodes += [Node("edit", "Tracking Number", self.number), Node("text", self.number),
-                      Node("checkbox", "Send tracking information to buyer", on=True), Node("button", "Add Tracking"),
-                      Node("text", "Add Tracking")]
+            nodes += self.form_nodes()
         if self.said:
             nodes.append(Node("text", self.said))
-        return View(self.urls[-1].removeprefix("https://"), "Order", tuple(nodes))
+        return View(url.removeprefix("https://"), "Order", tuple(nodes))
+
+    def form_nodes(self):
+        return [Node("text", "Add Tracking Information"), Node("text", "Shipping Provider"),
+                Node("combobox", self.label, self.provider), *([Node("other", c) for c in self.carriers] if self.list_open else []),
+                Node("text", "Tracking Number"), Node("edit", "Tracking Number", self.number), Node("text", self.number),
+                Node("checkbox", "Send tracking information to buyer", on=True), Node("button", "Add Tracking"),
+                Node("text", "Add Tracking")]
+
+    def around(self, node, found):
+        nodes = self.look().nodes
+        at = nodes.index(node)
+        return next((nodes[max(0, at - k):at + k + 1] for k in range(len(nodes)) if found(nodes[max(0, at - k):at + k + 1])), ())
 
     def press(self, node, mouse=False):
         self.clicks.append(node.name)
@@ -72,7 +89,10 @@ class Page:
             self.form = mouse or not self.only_mouse
         elif node.kind == "combobox":
             self.list_open = not self.list_open
+        elif node.name == "Add Tracking" and self.dead_clicks:
+            self.dead_clicks -= 1
         elif node.name == "Add Tracking":
+            assert node.kind == "button"
             self.gone = self.closes_on_save
             self.number_saved = self.number
             if self.saves in ("yes", "late"):
@@ -143,7 +163,9 @@ def test_the_number_is_put_on_its_own_order_and_checked(tmp_path):
     Page(picks=False),                                  # the list does not take the choice: typed on the keyboard
     Page(fills=False), Page(only_mouse=True), Page(saves="late"),
     Page(label=""),                                     # the list has no name: the one above the number box
-    Page(words=["If this is not valid, contact us"])])  # was there before: not Reverb's answer
+    Page(words=["If this is not valid, contact us"]),   # was there before: not Reverb's answer
+    Page(form_page=f"/my/selling/orders/{ORDER}/shipments/new"), Page(form_page="/my/selling/shipments/new"),
+    Page(form_page="/my/selling/shipments/new", more_buttons=1)])   # the one below the number box is the form's
 def test_other_ways_to_the_same_result(tmp_path, page):
     [(status, _)], _ = upload(tmp_path, page)
     assert status == "verified" and page.clicks.count("Add Tracking") == 1
@@ -163,6 +185,7 @@ def test_a_number_that_is_there_already_is_not_added_again(tmp_path):
     (Page(), order(courier="OnTrac"), "'OnTrac' could not be chosen.*it shows 'USPS'"),
     (Page(picks=False, types=False), order(), "'UPS' could not be chosen"),
     (Page(fills=False, types=False), order(), "number could not be typed"),
+    (Page(form_page="/my/selling/orders/99999999/shipments/new"), order(), "can be another order's"),
     (Page(), order(invoice="abc/../1"), "is not an order number of Reverb"),
     (Page(), order(number="123"), "too short")])
 def test_nothing_is_saved_when_something_is_not_right(tmp_path, page, row, why):
@@ -179,6 +202,15 @@ def test_after_the_click_it_is_never_called_not_uploaded(tmp_path, page, why):
     [(status, note)], _ = upload(tmp_path, page)
     assert status == "not_verified" and page.clicks.count("Add Tracking") == 1
     assert why in note and "Look at the order on Reverb before you try again" in note
+
+
+def test_a_click_that_did_nothing_is_made_once_more_with_the_mouse(tmp_path):
+    page = Page(form_page="/my/selling/shipments/new", dead_clicks=1)
+    [(status, _)], _ = upload(tmp_path, page)
+    assert status == "verified" and page.clicks.count("Add Tracking") == 2 and page.number_saved == NUMBER
+    page = Page(dead_clicks=9)
+    [(status, note)], _ = upload(tmp_path, page)
+    assert status == "not_verified" and page.dead_clicks == 7 and "the click did nothing" in note
 
 
 def test_one_bad_order_does_not_stop_the_others_but_a_sign_in_page_does(tmp_path):
