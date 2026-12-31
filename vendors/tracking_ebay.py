@@ -1,6 +1,7 @@
 """eBay US: the tracking number and carrier of a bought order, read from the purchase account's own pages.
 
-1. My eBay > Purchases, search the order number the bot saved when it bought (25-12345-67890).
+1. My eBay > Purchases lists the newest orders; another one is searched there by the order number the bot saved when it
+   bought (25-12345-67890).
 2. The order's **Track package** button; no such button: not shipped yet. An order with several packages has one each.
 3. The page it opens shows the carrier and the number, for example "Package history  USPS: 9400111899223344556677".
 
@@ -9,18 +10,16 @@ Same steps as the AU Tracking Bot (its own repo), here in the browser this lapto
 import logging
 import re
 
-from .base import ChallengeError, body_text, click_loc, first_visible, pause, settle
+from .base import ChallengeError, body_text, click_loc, page_buttons, pause, settle
 from .tracking_pages import ERROR, FOUND, NOT_SHIPPED, clean_number, open_page, own_page, row
 
 log = logging.getLogger("orderbot")
 
 PURCHASES_PAGE = "/mye/myebay/purchase"
 ORDER_NUMBER_RE = re.compile(r"^\d{2}-\d{5}-\d{5}$")
-SEARCH_BOX = ["input[placeholder*='Search your orders' i]", "input[aria-label*='Search your orders' i]",
-              "input[placeholder*='orders' i]"]
-SEARCH_BUTTON = ["button:text-is('Search')", "button[type=submit]:has-text('Search')"]
-RESULT_LOOKS = 7        # of 2 s: the list of orders is drawn a moment after the search
-PACKAGE_LOOKS = 8       # of 1.5 s: so is the page of a package
+OPEN_LOOKS = 12         # of 1.5 s: the Purchases page draws its orders and its search box a while after it opened
+RESULT_LOOKS = 6        # of 2 s: so does the result of a search
+PACKAGE_LOOKS = 8       # of 1.5 s: and the page of a package
 
 _NUMBER = r"((?=[A-Z0-9]*\d)[A-Z0-9]{8,40})"
 _NAME = r"([A-Za-z][A-Za-z .&'()-]{1,40}?)"
@@ -30,30 +29,56 @@ NOT_A_CARRIER = re.compile(r"\b(?:item|order|number|id|seller|phone|total|ref|re
 LABEL_RE = re.compile(rf"Tracking\s*(?:number|no\.?|ID|#)\s*[:#]?\s*{_NUMBER}\b", re.I)
 CARRIER_RE = re.compile(r"\b(USPS|UPS|FedEx|DHL|OnTrac|LaserShip|UniUni|Amazon|Yun ?Express|4PX|SpeedPAK|Asendia)\b", re.I)
 
-# Mark the order's own "Track package" buttons: the largest box around the order number that holds no other order
-# number (the order's header line and its items), then the visible buttons whose text is exactly "Track package".
-_TRACK_JS = r"""(number) => {
+_VIS = """const vis = e => { const r = e.getBoundingClientRect(), s = getComputedStyle(e);
+    return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none'; };"""
+
+# The order on the page: the largest box around its number that holds no other order number (the order's header line and
+# its items), with its visible "Track package" buttons marked. null: the page does not show this order.
+_ORDER_JS = r"""(number) => {
   const re = /\b\d{2}-\d{5}-\d{5}\b/g;
-  const vis = e => { const r = e.getBoundingClientRect(), s = getComputedStyle(e);
-    return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none'; };
+  """ + _VIS + r"""
   document.querySelectorAll('[data-orderbot-track]').forEach(e => e.removeAttribute('data-orderbot-track'));
   const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
   let node;
   while ((node = walker.nextNode())) {
     if (!(node.nodeValue || '').includes(number) || !node.parentElement || !vis(node.parentElement)) continue;
     let el = node.parentElement, best = el;
-    for (let k = 0; k < 12 && el; k++) {
+    for (let k = 0; k < 12 && el && el !== document.body; k++) {
       const nums = new Set((el.innerText || '').match(re) || []);
       if (nums.size > 1) break;
       best = el;
       el = el.parentElement;
     }
-    const tracks = [...best.querySelectorAll('a, button, [role=button]')]
-      .filter(b => vis(b) && /^track package$/i.test((b.innerText || '').trim()));
+    const words = b => (b.innerText || '').replace(/\s+/g, ' ').trim();
+    const buttons = [...best.querySelectorAll('a, button, [role=button]')].filter(b => vis(b) && words(b));
+    const tracks = buttons.filter(b => /^track (package|parcel|shipment|order)/i.test(words(b)));
     tracks.forEach((b, i) => b.setAttribute('data-orderbot-track', String(i)));
-    return tracks.length;
+    return {tracks: tracks.length, buttons: [...new Set(buttons.map(words))].filter(t => t.length < 40).slice(0, 10)};
   }
-  return -1;
+  return null;
+}"""
+
+# Mark the box that searches the orders and its button. eBay's own product search at the top of the page, which has a
+# "Search" button too, never counts. 'button' / 'enter' (no button next to it) / '' (no such box yet).
+_SEARCH_JS = r"""() => {
+  """ + _VIS + r"""
+  for (const name of ['data-orderbot-box', 'data-orderbot-go'])
+    document.querySelectorAll('[' + name + ']').forEach(e => e.removeAttribute(name));
+  const shop = document.querySelector('#gh-ac');
+  const top = shop && shop.closest('header, #gh, [role=banner]');
+  const own = e => e !== shop && !(top && top.contains(e)) && !/^gh-/.test(e.id) && !/search for anything/i.test(e.placeholder || '');
+  const words = e => [e.placeholder, e.value, e.getAttribute('aria-label'), e.labels && e.labels[0] && e.labels[0].innerText,
+                      e.tagName === 'BUTTON' ? e.innerText : ''].filter(Boolean).join(' ').trim();
+  const boxes = [...document.querySelectorAll('input')].filter(e => /^(text|search)$/.test(e.type) && vis(e) && own(e)
+    && (e.type === 'search' || /search/i.test(words(e))));
+  const box = boxes.find(e => /order|purchase/i.test(words(e))) || boxes[0];
+  if (!box) return '';
+  box.setAttribute('data-orderbot-box', '1');
+  for (let e = box.parentElement, i = 0; e && e !== document.body && i < 5 && !(shop && e.contains(shop)); e = e.parentElement, i++) {
+    const go = [...e.querySelectorAll('button, input[type=submit]')].find(b => vis(b) && /^search/i.test(words(b)));
+    if (go) { go.setAttribute('data-orderbot-go', '1'); return 'button'; }
+  }
+  return 'enter';
 }"""
 
 
@@ -73,7 +98,8 @@ def parse_package(text):
 
 def clue(text):
     """The lines of a page that speak of the delivery, for the bot's window when no number was found on it."""
-    lines = [" ".join(ln.split())[:70] for ln in (text or "").splitlines() if re.search(r"track|carrier|package|ship", ln, re.I)]
+    lines = [" ".join(ln.split())[:70] for ln in (text or "").splitlines()
+             if re.search(r"track|carrier|package|ship", ln, re.I) and not re.search(r"address|\bto\b", ln, re.I)]
     return " | ".join(dict.fromkeys(lines[:12])) or "nothing about a package"
 
 
@@ -82,34 +108,77 @@ class EbayTracking:
         self.vendor = vendor
         self.base = f"https://www.{vendor.SITE}"
 
-    def search(self, page, number):
-        """Search the order number in Purchases. How many Track package buttons the order has, -1 when it is not there."""
-        box = first_visible(page, SEARCH_BOX, 1500)     # still open from the order before
-        if box is None:
-            open_page(self.vendor, page, self.base + PURCHASES_PAGE)
-            box = first_visible(page, SEARCH_BOX, 8000)
-        if box is None:
-            raise ChallengeError("eBay's Purchases page has no 'Search your orders' box (signed out, or eBay changed the "
-                                 "page); no more orders were opened")
-        click_loc(page, box)
-        box.fill("")
-        box.press_sequentially(number, delay=70)
-        pause(page, 400, 900)
-        button = first_visible(page, SEARCH_BUTTON, 1500)
-        if button is not None:
-            click_loc(page, button)
-        else:
-            box.press("Enter")
-        settle(page, 1500)
-        before = -1
-        for _ in range(RESULT_LOOKS):
-            self.vendor.guard(page)
-            count = page.evaluate(_TRACK_JS, number)
-            if count > 0 or count == before == 0:   # without buttons: seen twice, they may be drawn after the number
-                return count
-            before = count
-            page.wait_for_timeout(2000)
+    @staticmethod
+    def order(page, number):
+        """{tracks, buttons} of the order when the page shows it, else None."""
+        try:
+            return page.evaluate(_ORDER_JS, number)
+        except Exception:
+            return None     # the page is just changing
+
+    @staticmethod
+    def search_box(page):
+        try:
+            return page.evaluate(_SEARCH_JS) or ""
+        except Exception:
+            return ""
+
+    def wait_for(self, page, number, looks, step_ms, or_box=False):
+        """Look for the order until the page shows it. Without Track package buttons it is looked at twice, as they may be
+        drawn after the number. ``or_box``: the box to search the orders is enough."""
+        before = None
+        for look in range(looks):
+            found = self.order(page, number)
+            if found and (found["tracks"] or before):
+                return found
+            if not found and or_box and self.search_box(page):
+                return None
+            if not found:
+                self.vendor.guard(page)     # a sign-in or a check instead of the orders
+            before = found
+            if look + 1 < looks:
+                page.wait_for_timeout(step_ms)
         return before
+
+    def open_purchases(self, page, number):
+        """Open Purchases. The order when it is one of the newest, which the page lists by itself, else None."""
+        for _ in range(2):
+            open_page(self.vendor, page, self.base + PURCHASES_PAGE, ready=lambda: self.search_box(page) or self.order(page, number))
+            found = self.wait_for(page, number, OPEN_LOOKS, 1500, or_box=True)
+            if found or self.search_box(page):
+                return found
+        log.info("    eBay's Purchases page shows: %s", page_buttons(page))
+        raise ChallengeError("eBay's Purchases page did not show the orders of this account or a box to search them; no more "
+                             "orders were opened; " + page_buttons(page)[:200])
+
+    def find_order(self, page, number):
+        """The order in this account's purchases ({tracks, buttons}), or None."""
+        found = self.order(page, number)
+        if not found and not self.search_box(page):
+            found = self.open_purchases(page, number)
+        if found:
+            return self.wait_for(page, number, 2, 2000) or found
+        for how in ("button", "enter"):     # the button next to the box; when that finds nothing, the Enter key
+            if not self.search_box(page):
+                found = self.open_purchases(page, number)
+                if found:
+                    return found
+            box = page.locator("[data-orderbot-box]").first
+            click_loc(page, box)
+            box.fill("")
+            box.press_sequentially(number, delay=70)
+            pause(page, 400, 900)
+            by_button = how == "button" and self.search_box(page) == "button"
+            log.info("    order %s: search it in Purchases (%s)", number, "Search button" if by_button else "Enter key")
+            if by_button:
+                click_loc(page, page.locator("[data-orderbot-go]").first)
+            else:
+                box.press("Enter")
+            settle(page, 1500)
+            found = self.wait_for(page, number, RESULT_LOOKS, 2000)
+            if found or (how == "button" and not by_button):
+                return found
+        return None
 
     @staticmethod
     def button(page, i):
@@ -135,7 +204,7 @@ class EbayTracking:
                 yield self.package_text(page)
             return
         for i in range(count):
-            if i and self.search(page, number) <= i:
+            if i and (self.find_order(page, number) or {"tracks": 0})["tracks"] <= i:
                 return
             tabs = list(page.context.pages)
             click_loc(page, self.button(page, i))
@@ -155,20 +224,24 @@ class EbayTracking:
         """Every package of one eBay order, as result rows. eBay's page does not show the customer's name."""
         if not ORDER_NUMBER_RE.match(number or ""):
             return [row(ERROR, error=f"'{number}' is not an eBay order number")]
-        count = self.search(page, number)
-        if count < 0:
+        found = self.find_order(page, number)
+        if not found:
+            log.info("    order %s not found; %s", number, page_buttons(page))
             return [row(ERROR, error=f"order {number} is not in this eBay account's purchases")]
-        log.info("    order %s: %d Track package button(s)", number, count)
+        count, shown = found["tracks"], ", ".join(found["buttons"]) or "nothing"
+        log.info("    order %s: %d Track package button(s); the order shows: %s", number, count, shown)
         if not count:
-            return [row(NOT_SHIPPED, error=f"order {number}: no Track package button yet")]
+            return [row(NOT_SHIPPED, error=f"order {number}: no Track package button yet (it shows: {shown})")]
         rows, seen = [], set()
         for n, text in enumerate(self.packages(page, number, count), 1):
             carrier, tracking = parse_package(text)
             if not tracking:
                 log.info("    order %s: package %d shows no tracking number (%s)", number, n, clue(text))
-                rows.append(row(NOT_SHIPPED, error=f"order {number}: package {n} shows no tracking number"))
+                rows.append(row(ERROR, error=f"order {number}: the page of package {n} shows no tracking number the bot can read"))
             elif tracking not in seen:
                 seen.add(tracking)
                 log.info("    order %s: package %d tracking %s, carrier %s", number, n, tracking, carrier or "?")
                 rows.append(row(FOUND, tracking_number=tracking, carrier=carrier))
+        if seen:    # one package read, another not: the app keeps looking for the other one
+            rows = [{**r, "status": NOT_SHIPPED} if r["status"] == ERROR else r for r in rows]
         return rows or [row(NOT_SHIPPED, error=f"order {number}: no tracking number yet")]

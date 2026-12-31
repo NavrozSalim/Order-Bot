@@ -10,6 +10,7 @@ from agent import BUYER_KINDS, KINDS, build_command
 from core import attention, tracking
 from core.errors import BrowserStartError
 from tests.test_agent import JOB, Http, make
+from vendors import tracking_ebay as ebay_js
 from vendors.base import ChallengeError
 from vendors.tracking_amazon import AmazonTracking, parse_tracking_page
 from vendors.tracking_ebay import EbayTracking, parse_package
@@ -185,6 +186,20 @@ def test_amazon_order_without_a_package(text, status, words):
     assert row["status"] == status and words in row["error"]
 
 
+def test_amazon_page_that_is_drawn_late_is_waited_for():
+    page = Page({order_url(A1): "Order", SHIP + "1": "Arriving tomorrow"})
+    waits = []
+
+    def wait(ms):
+        waits.append(ms)
+        if page.url == order_url(A1):
+            page.pages[order_url(A1)] = ("Order", [("/progress-tracker/package/1",)])
+        elif ms == 1500 and waits.count(1500) > 3:
+            page.pages[SHIP + "1"] = UPS
+    page.wait_for_timeout = wait
+    assert AmazonTracking(Shop()).read_order(page, A1)[0]["status"] == "found"
+
+
 def test_amazon_number_of_another_shop_opens_nothing():
     page = Page({})
     assert AmazonTracking(Shop()).read_order(page, E1)[0]["status"] == "error" and page.opened == []
@@ -220,34 +235,76 @@ class Box:
 
 
 class EbayPage(Page):
-    """``orders``: {order number: [Button arguments]}; a button with ``tab=True`` opens another tab."""
+    """``orders``: {order number: [Button arguments]}. ``newest``: the orders the page lists before any search. ``draws``:
+    how many looks it takes until the page is drawn. ``button``: False: the box has no Search button of its own."""
 
-    def __init__(self, orders, pages):
+    def __init__(self, orders, pages, newest=(), draws=0, button=True, box=True):
         super().__init__(pages)
         self.orders, self.searched, self.typed, self.context = orders, [], "", SimpleNamespace(pages=[self])
+        self.newest, self.draws, self.has_button, self.box = newest, draws, button, box
+        self.enter_works = self.button_works = True
+        self.late = {}      # {order number: looks until its buttons are drawn}
 
     def evaluate(self, js, number=None):
-        if number is None:
-            return 0
-        return len(self.orders[number]) if self.searched and number in self.orders and self.searched[-1] == number else -1
+        if js is ebay_js._SEARCH_JS:
+            return "" if self.url != PURCHASES or self.draws or not self.box else "button" if self.has_button else "enter"
+        if js is not ebay_js._ORDER_JS:
+            return []
+        if self.draws:
+            self.draws -= 1
+            return None
+        shown = self.searched[-1:] or list(self.newest)
+        if self.url != PURCHASES or number not in shown or number not in self.orders:
+            return None
+        if self.late.get(number):
+            self.late[number] -= 1
+            return {"tracks": 0, "buttons": []}
+        n = len(self.orders[number])
+        return {"tracks": n, "buttons": ["Track package"] * bool(n) + ["Leave feedback"]}
 
     def locator(self, sel):
+        if sel == "[data-orderbot-box]":
+            return SimpleNamespace(first=Box(self))
+        if sel == "[data-orderbot-go]":
+            return SimpleNamespace(first="go")
         i = int(sel.split("'")[1])
-        return SimpleNamespace(first=Button(self, *self.orders[self.searched[-1]][i]))
+        return SimpleNamespace(first=Button(self, *self.orders[(self.searched or self.newest)[-1]][i]))
+
+
+class Box:
+    def __init__(self, page):
+        self.page = page
+
+    def fill(self, text):
+        self.page.typed = text
+
+    def press_sequentially(self, text, **k):
+        self.page.typed += text
+
+    def press(self, key):
+        assert key == "Enter"
+        if self.page.enter_works:
+            self.page.searched.append(self.page.typed)
 
 
 @pytest.fixture
 def ebay(monkeypatch):
-    from vendors import tracking_ebay as t
-    monkeypatch.setattr(t, "first_visible", lambda page, sel, timeout=0: Box(page) if sel is t.SEARCH_BOX and page.url == PURCHASES else None)
-    monkeypatch.setattr(t, "click_loc", lambda page, loc: loc.click() if isinstance(loc, Button) else None)
+    def click(page, loc):
+        if loc == "go" and page.button_works:
+            page.searched.append(page.typed)
+        elif isinstance(loc, Button):
+            loc.click()
+    monkeypatch.setattr(ebay_js, "click_loc", click)
+
+
+USPS = "Package history\nUSPS: 9400111899223344556677"
 
 
 def test_ebay_searches_the_order_and_reads_its_packages(ebay):
-    page = EbayPage({E1: [(TRACK + "1",), (TRACK + "2",)], "25-00000-00001": []},
-                    {TRACK + "1": "Package history\nUSPS: 9400111899223344556677", TRACK + "2": "Label created"})
+    page = EbayPage({E1: [(TRACK + "1",), (TRACK + "2",)], "25-00000-00001": []}, {TRACK + "1": USPS, TRACK + "2": "Label created"})
     reader = EbayTracking(Shop())
-    assert reader.read_order(page, "25-00000-00001")[0]["status"] == "not_shipped"
+    row, = reader.read_order(page, "25-00000-00001")
+    assert row["status"] == "not_shipped" and "it shows: Leave feedback" in row["error"]
     rows = reader.read_order(page, E1)
     assert [(r["status"], r.get("tracking_number"), r.get("carrier")) for r in rows] == [
         ("found", "9400111899223344556677", "USPS"), ("not_shipped", None, None)]
@@ -256,11 +313,38 @@ def test_ebay_searches_the_order_and_reads_its_packages(ebay):
     assert reader.read_order(page, A1)[0]["status"] == "error"
 
 
-@pytest.mark.parametrize("looks, count, asked", [([-1, 0, 2], 2, 3), ([0, 0, 2], 0, 2), ([-1] * 9, -1, 7), ([1], 1, 1)])
-def test_ebay_buttons_can_come_after_the_order(ebay, looks, count, asked):
-    page, seen = EbayPage({}, {}), []
-    page.evaluate = lambda js, number=None: seen.append(number) or looks[len(seen) - 1]
-    assert EbayTracking(Shop()).search(page, E1) == count and len(seen) == asked
+def test_ebay_page_that_is_drawn_late_is_waited_for(ebay):
+    """The first real try: the box was not on the page yet, and the bot took that for a signed-out account."""
+    page = EbayPage({E1: [(TRACK + "1",)]}, {TRACK + "1": USPS}, draws=9)
+    assert EbayTracking(Shop()).read_order(page, E1)[0]["tracking_number"] == "9400111899223344556677"
+    assert page.opened == [PURCHASES, TRACK + "1"] and page.searched == [E1]
+
+
+def test_ebay_package_page_without_a_number_is_not_called_unshipped(ebay):
+    page = EbayPage({E1: [(TRACK + "1",)]}, {TRACK + "1": "Label created"}, newest=[E1])
+    row, = EbayTracking(Shop()).read_order(page, E1)
+    assert row["status"] == "error" and "shows no tracking number" in row["error"]
+
+
+def test_ebay_newest_orders_need_no_search(ebay):
+    for box in (True, False):       # also when eBay changes the box
+        page = EbayPage({E1: [(TRACK + "1",)]}, {TRACK + "1": USPS}, newest=[E1], box=box)
+        assert EbayTracking(Shop()).read_order(page, E1)[0]["status"] == "found"
+        assert page.searched == []
+
+
+@pytest.mark.parametrize("button, button_works, searched", [(True, True, 1), (True, False, 1), (False, True, 1)])
+def test_ebay_search_button_or_enter(ebay, button, button_works, searched):
+    page = EbayPage({E1: []}, {}, button=button)
+    page.button_works = button_works
+    assert EbayTracking(Shop()).find_order(page, E1)["tracks"] == 0
+    assert page.searched == [E1] * searched
+
+
+def test_ebay_buttons_can_come_after_the_order(ebay):
+    page = EbayPage({E1: [(TRACK + "1",)]}, {TRACK + "1": USPS}, newest=[E1])
+    page.late = {E1: 1}
+    assert EbayTracking(Shop()).read_order(page, E1)[0]["status"] == "found"
 
 
 def test_ebay_tab_of_a_package_is_closed_again(ebay):
@@ -271,10 +355,19 @@ def test_ebay_tab_of_a_package_is_closed_again(ebay):
     assert row["tracking_number"] == "1Z999AA10123456784" and tab.closed and not page.closed
 
 
-def test_ebay_without_the_search_box_stops(monkeypatch):
-    monkeypatch.setattr("vendors.tracking_ebay.first_visible", lambda *a, **k: None)
-    with pytest.raises(ChallengeError, match="Search your orders"):
-        EbayTracking(Shop()).read_order(EbayPage({}, {}), E1)
+def test_ebay_without_orders_and_box_stops_and_says_what_it_sees(ebay):
+    page = EbayPage({}, {}, box=False)
+    with pytest.raises(ChallengeError, match=r"did not show the orders .*mye/myebay/purchase"):
+        EbayTracking(Shop()).read_order(page, E1)
+    assert page.opened == [PURCHASES] * 2
+    page = EbayPage({}, {}, box=False)
+    with pytest.raises(ChallengeError, match="nobody signed in"):
+        EbayTracking(Shop("nobody signed in")).read_order(page, E1)
+
+
+def test_ebay_clue_has_no_address():
+    text = "Tracking details\nShipping address\nShip to Jane Doe\nPackage delivered"
+    assert ebay_js.clue(text) == "Tracking details | Package delivered"
 
 
 # ------------------------------------------------------------------ the run

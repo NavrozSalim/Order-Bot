@@ -18,6 +18,7 @@ from .tracking_pages import FOUND, NOT_SHIPPED, CANCELLED, ERROR, clean_number, 
 
 log = logging.getLogger("orderbot")
 
+LOOKS = 3       # of 1.5 s, for what Amazon draws after the page opened
 ORDER_PAGE = "/gp/your-account/order-details?orderID={number}"
 ORDER_NUMBER_RE = re.compile(r"^\d{3}-\d{7}-\d{7}$")
 TRACK_BUTTONS = ["a:has-text('Track package')", "span.a-button:has-text('Track package')",
@@ -57,6 +58,23 @@ class AmazonTracking:
     def open_order(self, page, number):
         open_page(self.vendor, page, self.vendor.base + ORDER_PAGE.format(number=number))
 
+    def wait_for_buttons(self, page):
+        """The Track package buttons, with a moment for a page that draws them late."""
+        for look in range(LOOKS):
+            buttons, count = self.track_buttons(page)
+            if count or look + 1 == LOOKS:
+                return buttons, count
+            page.wait_for_timeout(1500)
+
+    @staticmethod
+    def package(page):
+        """(tracking number, carrier, name) of the open package page, once it shows a number (or after a moment)."""
+        for look in range(LOOKS):
+            found = parse_tracking_page(body_text(page))
+            if found[0] or look + 1 == LOOKS:
+                return found
+            page.wait_for_timeout(1500)
+
     @staticmethod
     def track_buttons(page):
         """(the visible Track package buttons, how many): one per package, top to bottom."""
@@ -81,7 +99,7 @@ class AmazonTracking:
         for i in range(count):
             if i:
                 self.open_order(page, number)
-                buttons, now = self.track_buttons(page)
+                buttons, now = self.wait_for_buttons(page)
                 if i >= now:
                     return
             click_loc(page, buttons.nth(i))
@@ -94,7 +112,7 @@ class AmazonTracking:
         if not ORDER_NUMBER_RE.match(number or ""):
             return [row(ERROR, error=f"'{number}' is not an Amazon order number")]
         self.open_order(page, number)
-        buttons, count = self.track_buttons(page)
+        buttons, count = self.wait_for_buttons(page)
         log.info("    order %s: %d Track package button(s)", number, count)
         if not count:
             text = body_text(page)
@@ -105,7 +123,7 @@ class AmazonTracking:
             return [row(NOT_SHIPPED, error=f"order {number}: no Track package button yet")]
         rows, seen = [], set()
         for n, _ in enumerate(self.packages(page, number, buttons, count), 1):
-            tracking, carrier, name = parse_tracking_page(body_text(page))
+            tracking, carrier, name = self.package(page)
             if not tracking:
                 log.info("    order %s: package %d has no tracking ID yet", number, n)
                 rows.append(row(NOT_SHIPPED, error=f"order {number}: package {n} has no tracking ID yet"))

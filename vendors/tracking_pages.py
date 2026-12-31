@@ -29,12 +29,14 @@ def names_match(a, b):
     return a <= b or b <= a
 
 
-def open_page(vendor, page, url):
-    """Open a page of the purchase account. A sign-in or a check of the shop is left to the person at the laptop; the
+def open_page(vendor, page, url, ready=None):
+    """Open a page of the purchase account. ``ready``: says that the page shows what it should. A sign-in or a check of the shop is left to the person at the laptop; the
     shop often goes to another page after that, so the page is opened again."""
     for _ in range(OPEN_TRIES):
         goto(page, url)
         settle(page, 1500)
+        if ready is not None and ready():
+            return
         vendor.human_waited = False
         try:
             vendor.reload_if_blocked(page, url)

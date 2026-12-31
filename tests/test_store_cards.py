@@ -177,6 +177,17 @@ def test_the_card_that_was_already_chosen_is_noted_too(monkeypatch):
     assert change_card(monkeypatch, page, digits="4029").paid_with == "Card-4029" and page.clicks == []
 
 
+def test_without_a_card_of_the_store_the_one_amazon_shows_is_noted(monkeypatch):
+    page = Checkout()
+    assert change_card(monkeypatch, page, digits="").paid_with == "Card-4029" and page.clicks == []
+    page.click("#payChangeButtonId")
+    page.now += 60000
+    assert change_card(monkeypatch, page, digits="").paid_with == ""    # several cards are on the page: not sure
+    for text, card in (("Paying with Visa •••• 5460", "Card-5460"), ("Mastercard ending in 6321", "Card-6321"),
+                       ("Paying with your gift card balance, order total 5460", ""), ("", "")):
+        assert base.shown_card(text) == card, text
+
+
 def test_a_card_that_is_not_saved_names_the_cards_that_are(monkeypatch):
     page = Checkout(cards=("4029", "5460"))
     with pytest.raises(base.VendorError, match=r"ending in 4002 is not on the payment page \(saved cards on the page: 4029, 5460\); nothing paid"):

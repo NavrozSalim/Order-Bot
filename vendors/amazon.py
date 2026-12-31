@@ -10,7 +10,7 @@ from core.address import split_name, state_code
 from core.price import parse_price
 from core.stock import IN_STOCK_NO_NUMBER, parse_stock
 from .base import (goto, click_loc, scroll_to, type_into, Vendor, VendorError, body_text, choose_state, click_optional,
-                   click_required, fill_field, card_shown, listed_cards,
+                   click_required, fill_field, card_shown, listed_cards, shown_card,
                    address_keys, find_required, first_visible, page_buttons, settle, wait_visible)
 from . import product_id, typed_addresses
 
@@ -202,6 +202,8 @@ class Amazon(Vendor):
             if self.store_name:
                 log.info("      store %s has no card in agent.json \"store_cards\": Amazon's selected card pays",
                          self.store_name)
+            if self.region == "us":     # only noted, for the web app's Excel export
+                self.paid_with = shown_card(_payment_text(page))
             return
         if card_shown(_payment_text(page), digits):
             log.info("      review page pays with the card ending in %s (store %s)", digits, self.store_name)

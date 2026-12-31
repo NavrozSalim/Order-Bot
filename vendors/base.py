@@ -99,6 +99,15 @@ def card_shown(text, digits):
     return bool(digits) and re.search(_CARD_BEFORE + re.escape(digits) + r"\b", text or "", re.I) is not None
 
 
+_ONE_CARD = re.compile(r"(?:ending\s+(?:in|with)|visa|master\s*card|amex|american\s+express|discover)[\s•·*x.]*(\d{4})\b", re.I)
+
+
+def shown_card(text):
+    """"Card-5460" when ``text`` shows exactly one saved card, else ""."""
+    cards = set(_ONE_CARD.findall(text or ""))
+    return f"Card-{cards.pop()}" if len(cards) == 1 else ""
+
+
 # The saved card ending in the digits, on a payment page: 'checked' (already ticked), 'marked' (its radio, or the
 # row around it, marked for a real click), 'tile' (a plain button, marked for a click) or '' (not found).
 MARK_CARD_JS = r"""(digits) => {
