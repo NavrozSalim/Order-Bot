@@ -8,7 +8,9 @@ import pytest
 
 from agent import Agent, _default_uploader
 from core import attention
-from core import reverb_tracking as rt
+from core import upload_tracking as ut
+from core.reverb_portal import ORDERS_URL
+from core.reverb_tracking import Reverb
 from core.own_chrome import CLOSED, Node, View
 from core.portal import PortalError
 
@@ -45,7 +47,7 @@ class Page:
         if self.state == "human check":
             return View(self.urls[-1], "Reverb", (Node("text", "Are you human?"),))
         if self.state == "orders":      # an order of another shop: Reverb shows the list instead
-            return View(rt.ORDERS_URL, "My orders", (Node("text", "My Orders"), Node("button", "Add Tracking Info")))
+            return View(ORDERS_URL, "My orders", (Node("text", "My Orders"), Node("button", "Add Tracking Info")))
         nodes = [Node("document", "Order", self.urls[-1]), Node("combobox", "Search Reverb.com"),
                  Node("text", f"Order #{self.order}"), Node("text", "Signature required")]
         nodes += [Node("text", w) for w in self.words]
@@ -120,7 +122,7 @@ def order(ref="r1", invoice=ORDER, number=NUMBER, courier="UPS"):
 
 def upload(tmp_path, page, *orders, **k):
     """[(status, note)] of the result file, as the web app reads it."""
-    result = rt.upload_reverb_tracking(list(orders) or [order()], tmp_path / "reverb-done.xlsx", tmp_path,
+    result = Reverb().upload(list(orders) or [order()], tmp_path / "reverb-done.xlsx", tmp_path,
                                        chrome=lambda root: page, **k)
     assert page.closed
     rows = list(openpyxl.load_workbook(tmp_path / "reverb-done.xlsx").active.iter_rows(values_only=True))
@@ -161,7 +163,7 @@ def test_a_number_that_is_there_already_is_not_added_again(tmp_path):
     (Page(), order(courier="OnTrac"), "'OnTrac' could not be chosen.*it shows 'USPS'"),
     (Page(picks=False, types=False), order(), "'UPS' could not be chosen"),
     (Page(fills=False, types=False), order(), "number could not be typed"),
-    (Page(), order(invoice="abc/../1"), "is not a Reverb order number"),
+    (Page(), order(invoice="abc/../1"), "is not an order number of Reverb"),
     (Page(), order(number="123"), "too short")])
 def test_nothing_is_saved_when_something_is_not_right(tmp_path, page, row, why):
     [(status, note)], result = upload(tmp_path, page, row)
@@ -207,7 +209,7 @@ def test_a_human_check_is_left_to_the_person_and_then_it_goes_on(tmp_path):
 def test_stopped_from_the_web_app(tmp_path):
     asked = []
     page = Page()
-    result = rt.upload_reverb_tracking([order("r1"), order("r2")], tmp_path / "x.xlsx", tmp_path, chrome=lambda root: page,
+    result = Reverb().upload([order("r1"), order("r2")], tmp_path / "x.xlsx", tmp_path, chrome=lambda root: page,
                                        stop=lambda: asked.append(1) or len(asked) > 1)
     assert result == (1, "stopped from the web app") and page.clicks.count("Add Tracking") == 1
 
@@ -257,7 +259,7 @@ def test_the_agent_uploads_reports_and_keeps_no_customer(tmp_path):
 
     def uploader(marketplace, orders, result, root, **watch):
         assert marketplace == "reverb" and root == tmp_path
-        return rt.upload_reverb_tracking(rt.read_orders(orders), result, root, chrome=lambda r: page, **watch)
+        return Reverb().upload(ut.read_orders(orders), result, root, chrome=lambda r: page, **watch)
     a, http = agent(tmp_path, uploader)
     assert a.run_one(dict(JOB)) == 0
     assert page.number_saved == NUMBER

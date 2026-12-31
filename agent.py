@@ -167,10 +167,14 @@ def _default_fetcher(marketplace, dest_dir, root, wanted=None):
 
 def _default_uploader(marketplace, orders_file, result_file, root, **watch):
     """Upload tracking, on the laptop that is signed in to the shop. Returns (how many are on it, why it stopped or '')."""
-    if marketplace != "reverb":
+    from core.upload_tracking import read_orders
+    if marketplace == "reverb":
+        from core.reverb_tracking import Reverb as shop
+    elif marketplace == "etsy":
+        from core.etsy_tracking import Etsy as shop
+    else:
         raise ValueError(f"This bot does not upload tracking to {marketplace}.")
-    from core.reverb_tracking import read_orders, upload_reverb_tracking
-    return upload_reverb_tracking(read_orders(orders_file), result_file, root, **watch)
+    return shop().upload(read_orders(orders_file), result_file, root, **watch)
 
 
 def vpn_for(cfg):
@@ -660,8 +664,8 @@ class Agent:
                  f"This window is also saved in {self.log_dir}")
         if self.cfg.get("fetch_only"):
             self.say(f"  Fetches the orders of {names(s.cfg.get('account') or 'this account' for s in seats)} when you "
-                     "click Fetch in the web app, and puts tracking numbers on Reverb when you click Upload. This laptop "
-                     "never buys anything.")
+                     "click Fetch in the web app, and puts tracking numbers on Reverb and Etsy when you click Upload. This "
+                     "laptop never buys anything.")
         elif self.cfg.get("regions"):
             self.say(f"  Buys orders of {' and '.join(r.upper() for r in self.cfg['regions'])} stores only "
                      f"(agent.json \"regions\").")

@@ -303,6 +303,15 @@ def test_mouse_clicks_only_on_the_bots_own_window(small_window, arrives, under, 
     assert events == ([2, 4] if clicked else []) and at == [10, 20]  # the mouse goes back where it was
 
 
+def test_the_smallest_part_around_a_button(small_window):
+    desktop, top = Desktop(), small_window["top"]
+    export = next(n for n in desktop._all(desktop.uia.ElementFromHandle(top)) if n.name == "Export")
+    part = desktop.around(export, lambda nodes: any(n.name == "Payments" for n in nodes))
+    assert {"Export", "Orders", "Payments"} <= {n.name for n in part}
+    asked = []
+    assert desktop.around(export, lambda nodes: asked.append(len(nodes)), levels=2) == () and len(asked) <= 2
+
+
 @pytest.mark.parametrize("small_window", ["form"], indirect=True)
 def test_a_form_is_filled_and_read_back(small_window):
     desktop, top = Desktop(), small_window["top"]

@@ -315,6 +315,22 @@ class Desktop:
                 self.user.keybd_event(key, 0, 2, 0)
             time.sleep(0.05)
 
+    def around(self, node, found, levels=60):
+        """The smallest part of the page around this element for which ``found(nodes)`` is true, as Nodes; () when there is
+        none, or when the page changed meanwhile."""
+        element = node.element
+        for _ in range(levels):
+            try:
+                element = self.uia.RawViewWalker.GetParentElement(element)
+                nodes = tuple(self._all(element, scope=SUBTREE, inside=True)) if element else ()
+            except (self.com_error, ValueError):
+                return ()
+            if not nodes or found(nodes):
+                return nodes
+            if nodes[0].kind == "document":     # the whole page
+                return ()
+        return ()
+
     def _click(self, element, hwnd):
         self.front(hwnd)
         try:
@@ -435,6 +451,9 @@ class OwnChrome:
 
     def press(self, node, mouse=False):
         self.desktop.press(node, self.hwnd, mouse)
+
+    def around(self, node, found):
+        return self.desktop.around(node, found)
 
     def fill(self, node, text):
         self.desktop.fill(node, text, self.hwnd)
