@@ -28,6 +28,7 @@ STDOUT_LIMIT = 20000
 # Job kinds this agent handles. "fetch_orders" downloads the marketplace orders file from the seller portal;
 # "purchase" buys one order (its mapping carries Max Price, which this bot enforces).
 KINDS = "run,fetch_orders,purchase,lookup_order,read_product"
+BUYER_KINDS = KINDS + ",tracking"   # one-click US buying laptop: also reads the tracking of what it bought
 FETCH_KINDS = "fetch_orders"  # agent.json "fetch_only": this laptop downloads its own shop's orders and never buys
 REPORT_IN_SECONDS = 30        # during a fetch: tell the app the laptop is on
 UPDATE_CHECK_SECONDS = 60     # agent.json "auto_update": look for a newer bot between orders
@@ -111,6 +112,9 @@ def _kill_tree(proc):
 
 
 def build_command(job, python, workdir):
+    if job.get("kind") == "tracking":   # opens the orders that were bought and reads their tracking; buys nothing
+        return [python, "run_tracking.py", "--orders", str(workdir / "orders.xlsx"), "--account", job["account"],
+                "--accounts-file", str(workdir / "accounts.json"), "--output-dir", str(workdir / "output")]
     cmd = [python, SCRIPTS[job["region"]], "--marketplace", job["marketplace"],
            "--orders", str(workdir / "orders.xlsx"), "--mapping", str(workdir / "mapping.xlsx"),
            "--account", job["account"]]
@@ -243,7 +247,8 @@ class Agent:
         return self.cfg["server"] + path
 
     def next_job(self, kinds=None):
-        params = {"kinds": kinds or (FETCH_KINDS if self.cfg.get("fetch_only") else KINDS)}
+        params = {"kinds": kinds or (FETCH_KINDS if self.cfg.get("fetch_only") else
+                                     BUYER_KINDS if self.cfg.get("buy_laptop") else KINDS)}
         if self.cfg.get("regions"):
             params["regions"] = ",".join(self.cfg["regions"])
         if self.cfg.get("fetch_only"):  # shown in the web app's Fetch laptops window
@@ -458,7 +463,8 @@ class Agent:
         code = 1
         try:
             for kind, name in (("orders", "orders.xlsx"), ("mapping", "mapping.xlsx"), ("accounts", "accounts.json")):
-                self.download(job["files"][kind], work / name)
+                if kind != "mapping" or job.get("kind") != "tracking":
+                    self.download(job["files"][kind], work / name)
             if self.cfg.get("buy_laptop"):
                 own_profiles(work / "accounts.json")
             cmd = build_command(job, self.cfg["python"], work)
@@ -518,10 +524,11 @@ class Agent:
         kind = job.get("kind") or "run"
         if kind == "fetch_orders":
             return f"fetch {job['job_id']}: {job['marketplace']} orders file for {job.get('store_name', '')}"
-        what = {"lookup_order": "RECHECK ORDER ID", "read_product": "READ PRODUCT PAGES"}.get(kind) or ("PLACE ORDER" if job.get("place") else "dry run")
+        what = {"lookup_order": "RECHECK ORDER ID", "read_product": "READ PRODUCT PAGES", "tracking": "GET TRACKING"}.get(kind) \
+            or ("PLACE ORDER" if job.get("place") else "dry run")
         from laptop_update import current_version
         version = current_version(self.root)[:7]   # one-click laptops: which version a failed order ran with
-        return f"{kind} {job['job_id']}: {job['marketplace']} / {job['account']} ({what})" + (f", bot version {version}" if version else "")
+        return f"{kind} {job['job_id']}: {job['marketplace'] or job.get('store_name', '')} / {job['account']} ({what})" + (f", bot version {version}" if version else "")
 
     def run_one(self, job):
         """Run one job; an agent error is shown and sent to the web app instead of closing the agent."""

@@ -18,6 +18,7 @@ DEFAULT_WAIT_MINUTES = 2
 POLL_SECONDS = 5
 
 _notifier = None
+_most_minutes = None    # this run waits no longer than this
 
 
 def set_notifier(fn):
@@ -26,13 +27,20 @@ def set_notifier(fn):
     _notifier = fn
 
 
+def limit_wait(minutes):
+    """For the rest of this run a person gets at most this many minutes. None: what agent.json says."""
+    global _most_minutes
+    _most_minutes = minutes
+
+
 def wait_minutes():
     """agent.json "human_wait_minutes" (0 = do not wait), else 2."""
     try:
         data = json.loads((ROOT / "agent.json").read_text(encoding="utf-8-sig"))
-        return max(0.0, float(data.get("human_wait_minutes", DEFAULT_WAIT_MINUTES)))
+        minutes = max(0.0, float(data.get("human_wait_minutes", DEFAULT_WAIT_MINUTES)))
     except Exception:
-        return DEFAULT_WAIT_MINUTES
+        minutes = DEFAULT_WAIT_MINUTES
+    return minutes if _most_minutes is None else min(minutes, _most_minutes)
 
 
 def notify(text):
