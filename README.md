@@ -270,7 +270,9 @@ laptop awake and unlocked) and **<account> Reverb sign-in** (opens Reverb in tha
   136 a separate Chrome folder cannot read the normal one's sign-ins. Chrome's setting "Ask where to save each file"
   must be off.
 - **Sign-in page, "are you human", "please wait":** the bot beeps and waits for a person (`human_wait_minutes`). It
-  never solves a check or types a password.
+  never solves a check or types a password. On Etsy also when it comes while the orders are read: the window stays open,
+  and when the person is done the bot reads the orders from the start. On the Completed tab it waits 3 minutes at most,
+  then the open orders are sent without the others.
 - **Wrong shop:** the first sign-in is remembered in `shop.json`; another shop stops the fetch. The app also refuses a
   file whose orders belong to another store.
 - **Updates:** the app hands out the newest `main` of this repo. The laptop looks every minute, never during a job, and

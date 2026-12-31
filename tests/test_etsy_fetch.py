@@ -25,13 +25,15 @@ ROW = "{},27/12/2026,,{},Test Buyer,12 Main St,Springfield,IL,62704,United State
 class Page:
     """Etsy's orders page. ``states``: what each opening shows. ``lines``: the extension's line after the press, one
     per look; the file comes when the line says done. ``shipped``: the same for the Completed tab, which opens after the
-    open orders (its state, the button's name, its lines and the orders in its file)."""
+    open orders (its state, the button's name, its lines and the orders in its file). ``checks``: Etsy's human check after
+    the press, one list per press: is it there, look by look. ``left``: the read under the check saves its file too."""
 
     def __init__(self, states=("open",), lines=("SellerPilot working: looking for orders", DONE), extension=True,
-                 download="etsy-orders-2026-12-23.csv", only_mouse=False, asks=False, header=HEADER, rows="", shipped=None):
+                 download="etsy-orders-2026-12-23.csv", only_mouse=False, asks=False, header=HEADER, rows="", shipped=None, checks=(), left=False):
         self.states, self.loads, self.lines, self.extension = list(states), 0, list(lines), extension
         self.download, self.only_mouse, self.asks, self.header, self.rows = download, only_mouse, asks, header, rows
         self.running, self.presses, self.closed, self.waited, self.front = False, [], False, 0, 0
+        self.checks, self.check, self.left, self.all_lines = list(checks), iter(()), left, list(lines)
         self.button, self.completed = "SellerPilot: download open orders", False
         self.shipped = {"state": "open", "button": "SellerPilot: download shipped orders", "lines": [SHIPPED_DONE],
                         "rows": "", "ready": SHIPPED_READY, **(shipped or {})}
@@ -40,6 +42,7 @@ class Page:
                      self.states[min(max(self.loads, 1), len(self.states)) - 1])
 
     def open(self, url):
+        self.check, self.lines = iter(()), list(self.shipped["lines"] if self.completed else self.all_lines)
         if url == ep.SHIPPED_URL:
             assert self.presses  # never before the open orders are saved
             self.completed, self.running, self.presses = True, False, []
@@ -47,7 +50,7 @@ class Page:
             self.download = "etsy-shipped-orders-2026-12-23.csv"
             return
         assert url == ep.ORDERS_URL and not self.completed
-        self.loads += 1
+        self.loads, self.running = self.loads + 1, False
 
     def look(self):
         if self.state == "loading":
@@ -56,7 +59,7 @@ class Page:
             return View("https://www.etsy.com/signin?from_page=x", "Sign in", (Node("button", "Sign in"),))
         if self.state == "google":
             return View("https://accounts.google.com/v3/signin", "Sign in", (Node("text", "Choose an account"),))
-        if self.state == "human check":
+        if self.state == "human check" or next(self.check, False):
             return View(ep.ORDERS_URL, "etsy.com", (Node("text", "Verification Required"),))
         nodes = [Node("document", "Orders", ep.ORDERS_URL)] + [Node("text", "Ship to"), Node("button", "More")] * 6
         if self.extension:
@@ -72,6 +75,8 @@ class Page:
         assert node.name == self.button
         self.presses.append(mouse)
         self.running = self.running or mouse or not self.only_mouse
+        if self.checks:
+            self.check = iter(self.checks.pop(0))
 
     def asks_where_to_save(self):
         return self.asks
@@ -80,6 +85,10 @@ class Page:
         return {}
 
     def take_download(self, before, wanted, dest_dir, seconds):
+        if self.left and seconds == 1:
+            self.left = dest_dir / "half.csv"
+            self.left.write_text("half")
+            return self.left
         if self.download is None or not self.running or "done" not in self.lines[0]:
             return None
         path = dest_dir / self.download
@@ -146,6 +155,48 @@ def test_the_extension_before_1_3_0_is_told(laptop):
     assert note.startswith("Canceled Etsy orders were not read") and "reload arrow of OrderHarvest" in note
 
 
+FOREVER = [True] * 1000
+
+
+def test_a_check_while_the_orders_are_read_is_left_to_the_person_and_then_read_from_the_start(laptop):
+    """AHJ on 2026-12-31: the check came right after the press, and the bot closed the window at once."""
+    told = []
+    attention.set_notifier(told.append)
+    # Gone for one look, as when Etsy loads the check again after a wrong try, is not done yet.
+    page = Page(rows=ROW.format("1001", "Open"), left=True, checks=[[True, True, True, False, True, True, False, False]])
+    try:
+        path, note = fetch(laptop, page)
+    finally:
+        attention.set_notifier(None)
+    assert "1001," in path.read_text(encoding="utf-8-sig") and note == ""
+    assert (page.loads, page.presses) == (2, [False])       # opened and pressed again; then the Completed tab
+    assert "check that you are human" in told[0] and "carries on by itself" in told[0] and told[1:] == [""]
+    assert not page.left.exists()       # what the read under the check saved: customer addresses never stay
+
+
+def test_a_check_that_nobody_finishes_or_that_never_ends_fetches_nothing(laptop):
+    page = Page(checks=[FOREVER], left=True)
+    with pytest.raises(PortalError, match="check that you are human. Nothing was fetched. Click Fetch again and finish it"):
+        fetch(laptop, page)
+    assert page.loads == 1 and page.waited >= 60_000 and not page.left.exists()
+    page = Page(checks=[[True] * 3] * 9)    # finished every time, and it comes again
+    with pytest.raises(PortalError, match="check that you are human"):
+        fetch(laptop, page)
+    assert page.loads == 1 + ep.ASK_TIMES
+
+
+def test_a_check_on_the_completed_tab_gets_a_short_wait(laptop, monkeypatch):
+    monkeypatch.setattr(attention, "wait_minutes", lambda: 15)
+    page = Page(rows=ROW.format("1001", "Open"), checks=[[], [True, True, True, False, False]],
+                shipped={"rows": ROW.format("1003", "Shipped")})
+    path, note = fetch(laptop, page)
+    assert "1003," in path.read_text(encoding="utf-8-sig") and note == ""
+    page = Page(rows=ROW.format("1001", "Open"), checks=[[], FOREVER])
+    path, note = fetch(laptop, page)
+    assert "1001," in path.read_text(encoding="utf-8-sig") and "check that you are human" in note
+    assert page.waited <= ep.SHIPPED_WAIT_MINUTES * 60_000 + 10_000
+
+
 @pytest.mark.parametrize("shipped, says", [
     ({"state": "signed out"}, "Etsy is signed out"),
     ({"state": "human check"}, "check that you are human"),
@@ -164,7 +215,8 @@ def test_open_orders_are_sent_when_the_shipped_ones_cannot_be_read(laptop, shipp
     assert "1001,27/12/2026" in path.read_text(encoding="utf-8-sig")
     assert note.startswith("Etsy orders of the last 2 days that are shipped or canceled were not read this time")
     assert says in note
-    assert not any(told) and [p.name for p in path.parent.iterdir()] == [path.name]  # nobody is called to the laptop
+    assert any(told) == ("state" in shipped)    # a person is called for a sign-in or a check only
+    assert [p.name for p in path.parent.iterdir()] == [path.name]
 
 
 def test_a_button_that_only_takes_the_mouse(laptop):

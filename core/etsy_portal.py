@@ -6,11 +6,13 @@ Chrome (``own_chrome.py``), presses the extension's button by its name, reads th
 and takes the file.
 
 The extension is loaded once by hand in the Chrome profile that is signed in to Etsy; Chrome does not let a program do
-that. The bot never types a password and never solves a captcha: it beeps, tells the web app and waits for the person.
+that. The bot never types a password and never solves a captcha: it beeps, tells the web app and waits for the person, with
+the Chrome window open. When the person is done it reads the orders from the start: the ones it opened under the check can
+be missing.
 
 After the open orders the bot opens the Completed tab, where the same button saves the shipped and canceled orders of the
 last 2 days. The web app adds those it does not have yet and never buys them by itself. This second step is extra: whatever
-goes wrong there, the open orders are still sent.
+goes wrong there, the open orders are still sent, and a person gets only a few minutes there.
 """
 import csv
 import functools
@@ -19,7 +21,7 @@ import shutil
 import time
 from pathlib import Path
 
-from .attention import wait_for_human
+from . import attention
 from .browser import ROOT
 from .own_chrome import FEW, OwnChrome
 from .portal import PortalError
@@ -35,6 +37,8 @@ LINE = re.compile(r"^\s*SellerPilot (ready|working|done|problem): (.*)$", re.I |
 READY_SECONDS = 45
 START_SECONDS = 20          # the button answers at once; an older page may need a second press
 READ_MINUTES = 30           # orders are opened one after the other, with pauses
+ASK_TIMES = 3               # for a sign-in or a check, in one Fetch and tab
+SHIPPED_WAIT_MINUTES = 3    # for a person on the Completed tab: the open orders wait for it to be sent
 SILENT_MINUTES = 4          # the line next to the button changes with every order
 FILE_COLUMNS = frozenset({"order id", "ship by date", "street address", "zip code", "sku"})
 SIGN_IN_PARTS = ("/signin", "/sign-in", "/join", "/login")
@@ -45,6 +49,21 @@ PROBLEMS = {
     "signed out": "Sign-in needed: Etsy is signed out",
     "human check": "Etsy asks to check that you are human",
 }
+HUMAN_CHECK = re.compile(r"verify (?:that )?you(?:'|\u2019)?(?: a)?re (?:a )?human|are you (?:a )?human|verification required|"
+                         r"slide (?:right )?to (?:secure|complete)|not a robot|unusual activity from your", re.I)
+
+
+class PersonNeeded(PortalError):
+    """Etsy shows a sign-in or a check instead of the orders."""
+
+    def __init__(self, state):
+        self.problem = PROBLEMS[state]
+        super().__init__(f"{self.problem}. Nothing was fetched. Click Fetch again and finish it in the Chrome window that "
+                         "opens on the laptop: the bot waits for you there.")
+
+
+class TabNotOpen(PortalError):
+    """The Completed tab cannot be read; the text says why."""
 
 
 def extension_folder(root=ROOT):
@@ -73,8 +92,7 @@ def page_state(view):
         return "signed out"
     if not view.nodes:
         return "loading"
-    if re.search(r"verify (?:that )?you(?:'|\u2019)?(?: a)?re (?:a )?human|are you (?:a )?human|verification required|"
-                 r"slide (?:right )?to (?:secure|complete)|not a robot|unusual activity from your", view.text, re.I):
+    if HUMAN_CHECK.search(view.text):
         return "human check"
     return "open"
 
@@ -106,25 +124,56 @@ def no_button(view, root=ROOT):
 
 
 def open_orders_page(page, root=ROOT):
-    """Open the orders page and return (the extension's button, the page). Waits for the person when Etsy asks."""
-    asked = reloads = 0
-    page.open(ORDERS_URL)
-    while True:
-        button, view = _wait_for(page, button_in, READY_SECONDS, page_state)
-        state = page_state(view)
-        if button is not None and state == "open":
-            return button, view
-        if state in ("open", "loading"):
-            if reloads:
-                raise PortalError(no_button(view, root))
-            reloads += 1
-        else:
-            asked += 1
-            problem = PROBLEMS[state]
-            if asked > 3 or not wait_for_human(page, problem, lambda: not past_the_problem(page.look())):
-                raise PortalError(f"{problem}. Nothing was fetched. Finish it in Chrome on the laptop, then click Fetch "
-                                  "again.")
+    """Open the orders page and return the extension's button."""
+    for _ in range(2):
         page.open(ORDERS_URL)
+        button, view = _wait_for(page, button_in, READY_SECONDS, page_state)
+        if page_state(view) in PROBLEMS:
+            raise PersonNeeded(page_state(view))
+        if button is not None:
+            return button
+    raise PortalError(no_button(view, root))
+
+
+def person_done(page, needed, minutes=None):
+    """Leave the window to the person until the sign-in or the check is done. False when nobody did it in time."""
+    words = HUMAN_CHECK.search(page.look().text)
+    if words:
+        print(f"[etsy] the page says: {words[0]}", flush=True)
+    clear = 0
+
+    def still_there():
+        nonlocal clear
+        clear = clear + 1 if past_the_problem(page.look()) else 0
+        return clear < 2    # a check that loads again after a wrong try is gone for a moment
+    return attention.wait_for_human(page, needed.problem, still_there, minutes)
+
+
+def drop_unfinished(page, before, dest_dir):
+    """A read that a check interrupted can still have saved its file: customer addresses never stay in Downloads."""
+    path = page.take_download(before, functools.partial(is_orders_file, columns=FILE_COLUMNS), dest_dir, 1)
+    if path is not None:
+        path.unlink(missing_ok=True)
+
+
+def read_orders(page, open_tab, dest_dir, minutes=None):
+    """Open a tab (``open_tab()`` gives its button) and save its orders. Returns what ``save_orders`` returns. When Etsy
+    asks for a person, also in the middle, the bot waits for them and then reads from the start."""
+    before, needed = page.files(), None
+    for _ in range(ASK_TIMES + 1):
+        if needed:
+            if not person_done(page, needed, minutes):
+                break
+            print("[etsy] done on the laptop; the orders are read from the start", flush=True)
+        try:
+            button = open_tab()
+            if needed:
+                drop_unfinished(page, before, dest_dir)
+            return save_orders(page, button, dest_dir)
+        except PersonNeeded as e:
+            needed = e
+    drop_unfinished(page, before, dest_dir)
+    raise needed
 
 
 def save_orders(page, button, dest_dir):
@@ -149,8 +198,7 @@ def save_orders(page, button, dest_dir):
         view = page.look()
         state, text = line_in(view)
         if page_state(view) in PROBLEMS:
-            raise PortalError(f"{PROBLEMS[page_state(view)]}. It came while the orders were read, so nothing was fetched. "
-                              "Finish it in Chrome on the laptop, then click Fetch again.")
+            raise PersonNeeded(page_state(view))
         if state == "ready":
             raise PortalError("The Etsy page loaded again while the orders were read, so nothing was fetched. Leave the "
                               "bot's Chrome window alone during a Fetch, then click Fetch again.")
@@ -198,27 +246,36 @@ def add_rows(path, more):
 
 
 def add_shipped_orders(page, path, dest_dir):
-    """Add the shipped and canceled orders of the last days to the file. Returns a note for the web app. Never raises
-    and never waits for a person: the open orders are in the file already."""
+    """Add the shipped and canceled orders of the last days to the file. Returns a note for the web app. Never raises, and
+    waits only a short time for a person: the open orders are in the file already."""
     not_read = "Etsy orders of the last 2 days that are shipped or canceled were not read this time"
     shipped_dir = Path(dest_dir) / "shipped"
-    try:
+    older = False
+
+    def open_tab():
+        nonlocal older
         page.open(SHIPPED_URL)
         button, view = _wait_for(page, lambda v: v.find(SHIPPED_BUTTON, "button"), READY_SECONDS, page_state)
-        state = page_state(view)
-        if state in PROBLEMS:
-            return f"{not_read}: {PROBLEMS[state]}."
+        if page_state(view) in PROBLEMS:
+            raise PersonNeeded(page_state(view))
         if button is None:
             if button_in(view) is not None:  # Chrome keeps the extension it loaded until it is reloaded by hand
-                return f"{not_read}: Chrome still has the older orders extension. {RELOAD}."
-            return f"{not_read}: the Completed tab did not open."
+                raise TabNotOpen(f"Chrome still has the older orders extension. {RELOAD}")
+            raise TabNotOpen("the Completed tab did not open")
         older = ANY_STATUS not in line_in(view)[1]
+        return button
+
+    try:
         shipped_dir.mkdir(exist_ok=True)
-        more, note = save_orders(page, button, shipped_dir)
+        more, note = read_orders(page, open_tab, shipped_dir, min(attention.wait_minutes(), SHIPPED_WAIT_MINUTES))
         print(f"[etsy] {add_rows(path, more)} orders of the last days added from the Completed tab", flush=True)
         return " ".join(filter(None, [
             f"Completed tab: {left_out(note)}" if left_out(note) else "",
             f"Canceled Etsy orders were not read: Chrome still has the older orders extension. {RELOAD}." if older else ""]))
+    except PersonNeeded as e:
+        return f"{not_read}: {e.problem}."
+    except TabNotOpen as e:
+        return f"{not_read}: {e}."
     except Exception as e:
         print(f"[etsy] Completed tab not read: {type(e).__name__}: {e}", flush=True)
         return f"{not_read}."
@@ -234,8 +291,7 @@ def fetch_etsy_file(dest_dir, root=ROOT, chrome=etsy_chrome):
     started = time.monotonic()
     page = chrome(root)
     try:
-        button, _ = open_orders_page(page, root)
-        path, note = save_orders(page, button, dest_dir)
+        path, note = read_orders(page, lambda: open_orders_page(page, root), dest_dir)
         shipped_note = add_shipped_orders(page, path, dest_dir)
     except PortalError:
         raise
