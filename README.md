@@ -283,11 +283,11 @@ laptop awake and unlocked) and **<account> Reverb sign-in** (opens Reverb in tha
   extension's button, and reads the line next to it (`core/etsy_portal.py`). An order without a full address, SKU or price is left out, and the
   Orders page names it. After a change to the extension's files, click its reload arrow on chrome://extensions once:
   Chrome keeps the version it has loaded, also when its windows are closed and it runs on in the background.
-- **Which Etsy orders:** only open orders of the New tab, placed today or in the 2 days before (the store's own day), that
-  the app does not have yet. The app sends the first day and the numbers of its orders with the job; the bot puts them at
-  the end of the page's address (`#sellerpilot_2026-12-29_4200000001`), and the extension opens no other order
-  (`fetch-options.js`). The Completed tab is not read. An older New order that the app does not have is not added; the
-  Orders page names it. An extension before 1.5.0 still opens every New order: the app then takes only the ones above, and
+- **Which Etsy orders:** every open order of the New tab that the app does not have yet, whatever its date (since 2027-01-01;
+  before, only the last 2 days). The app sends a first day and the numbers of its orders with the job; the bot puts them at
+  the end of the page's address (`#sellerpilot_2000-01-01_4200000001`), and the extension does not open the orders that the
+  app has (`fetch-options.js`). The Completed tab is not read. When a person presses the extension's button, it still takes
+  the last 2 days only. An extension before 1.5.0 opens every New order, also the ones the app has, and the Orders page
   asks for the reload arrow. When the New tab is not found, the tab that Etsy opened is read and the Orders page says so.
 - **Order date:** the file's Order Date is the day the order was placed, in New York. The extension takes it from the order
   time in Etsy's data when the page has it, else from the day that Etsy's page shows. The bot window says how many of each

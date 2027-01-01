@@ -1,13 +1,12 @@
-"""Fetch on a fetch laptop: the shop's new Etsy orders of the last days, with the owner's Chrome extension.
+"""Fetch on a fetch laptop: the shop's new Etsy orders, with the owner's Chrome extension.
 
 Etsy gives this shop no orders file, so the extension in ``etsy-extension`` reads the orders page
 (https://www.etsy.com/your/orders/sold) and saves a CSV in Downloads. The bot opens that page in the laptop's normal
 Chrome (``own_chrome.py``), presses Etsy's New tab and then the extension's button, both by their names, reads the line
 next to the button until it is done, and takes the file. Etsy's other tabs are never read.
 
-The web app sends the first day to fetch and the numbers of the orders it has already (``wanted``). They go to the
-extension at the end of the page's address, and it opens only the orders that are newer and not known. The app holds to
-the same rule when the file comes, for an extension that is older than 1.5.0 and saves every open order.
+The web app sends the first day to fetch (since 2027-01-01 a day before every order) and the numbers of the orders it has
+already (``wanted``). They go to the extension at the end of the page's address, and it opens only the other orders.
 
 The extension is loaded once by hand in the Chrome profile that is signed in to Etsy; Chrome does not let a program do
 that. The bot never types a password and never solves a captcha: it beeps, tells the web app and waits for the person, with
