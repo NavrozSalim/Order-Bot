@@ -3,7 +3,6 @@ function resolveRelativeCsvDate(raw) {
   const trimmed = String(raw || '').trim();
   if (!trimmed) return '';
   const lower = trimmed.toLowerCase();
-  const base = new Date();
   let offsetDays = null;
   if (/\btoday\b/.test(lower)) offsetDays = 0;
   else if (/\btomorrow\b/.test(lower)) offsetDays = 1;
@@ -13,10 +12,16 @@ function resolveRelativeCsvDate(raw) {
     if (inDays) offsetDays = parseInt(inDays[1], 10);
   }
   if (offsetDays !== null) {
-    const d = new Date(base.getFullYear(), base.getMonth(), base.getDate() + offsetDays);
-    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    return newYorkDay(offsetDays);
   }
   return trimmed;
+}
+
+// Today plus or minus some days, in New York, whatever the clock of the laptop: these are US shops.
+function newYorkDay(days) {
+  const d = new Date(`${new Date().toLocaleDateString('sv-SE', { timeZone: 'America/New_York' })}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + days);
+  return d.toISOString().slice(0, 10);
 }
 
 // "Dec 31" read in January is last year's, "Jan 3" read in December next year's.

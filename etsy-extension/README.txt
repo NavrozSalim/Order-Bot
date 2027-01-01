@@ -18,6 +18,11 @@ ROMAN URDU INSTALLATION GUIDE (Urdu)
 6. Chrome toolbar mein OrderHarvest extension par click karein aur "Extract Orders & Download CSV" dabayein — aapki CSV file download ho jayegi!
 
 
+VERSION 1.5.2 (SellerPilot)
+- Order Date is the day the order was placed on Etsy, in New York, from the order time in Etsy's own data when the page
+  has it. Otherwise it is the day that the page shows. "Today" and "Yesterday" are days in New York too. Before, they
+  followed the clock of the computer. The line next to the button says how many dates came from the order time.
+
 VERSION 1.5.1 (SellerPilot)
 - "Ship today" and "Ship tomorrow" are read too. Before, such an order was saved without its Ship by day. The day is the
   one in New York, whatever the clock of the computer.

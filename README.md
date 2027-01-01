@@ -289,6 +289,10 @@ laptop awake and unlocked) and **<account> Reverb sign-in** (opens Reverb in tha
   (`fetch-options.js`). The Completed tab is not read. An older New order that the app does not have is not added; the
   Orders page names it. An extension before 1.5.0 still opens every New order: the app then takes only the ones above, and
   asks for the reload arrow. When the New tab is not found, the tab that Etsy opened is read and the Orders page says so.
+- **Order date:** the file's Order Date is the day the order was placed, in New York. The extension takes it from the order
+  time in Etsy's data when the page has it, else from the day that Etsy's page shows. The bot window says how many of each
+  ("Order dates: 3 from Etsy's order time, 0 as the page shows them"). A day that the page shows can follow the clock of the
+  laptop; that is not confirmed. The bot never changes the clock.
 - **Which Chrome:** the laptop's normal Chrome, in a new window that the bot closes again (`core/own_chrome.py`). It
   presses the page's buttons by name through Windows UI Automation. A copy of the profile does not work: since Chrome
   136 a separate Chrome folder cannot read the normal one's sign-ins. Chrome's setting "Ask where to save each file"

@@ -1,5 +1,6 @@
 """Etsy fetch on a fetch laptop: the extension's button and the line next to it, with a stand-in page (no Chrome)."""
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -398,7 +399,7 @@ const press = content.match(/const NEVER_PRESS = (.*);/)[1];
 const RealDate = Date;
 const on = (today) => {
   class Day extends RealDate { constructor(...a) { a.length ? super(...a) : super(today + 'T12:00:00'); } }
-  const iso = new Function('Date', cut + ';return parseOrderDateToIso')(Day);
+  const iso = new Function('Date', file + cut + ';return parseOrderDateToIso')(Day);
   const csv = new Function('Date', file + ';return formatCsvDate')(Day);
   return ['Dec 31', '31 Dec', 'Jan 3', 'Dec 31, 2025'].map((d) => [iso(d), csv(d, 'YYYY-MM-DD')]);
 };
@@ -500,6 +501,45 @@ def test_the_only_order_on_the_page_is_not_the_whole_page():
                    "two": one + [["4200000002", True, False, "#4200000002"]]}
     js = (EXTENSION / "page-button.js").read_text(encoding="utf-8")
     assert "Etsy shows ${shown} new order" in js
+
+
+ORDER_DAY = r"""
+const fs = require('fs');
+const [file, content] = ['orders-file.js', 'content.js'].map((n) => fs.readFileSync(process.argv[1] + '/' + n, 'utf8'));
+const cut = (a, b) => content.slice(content.indexOf('  function ' + a + '('), content.indexOf('  function ' + b + '('));
+const RealDate = Date;
+const now = Date.parse('2027-01-01T01:30:00Z');  // 20:30 on Dec 31 in New York, 06:30 on Jan 1 in Pakistan
+class Now extends RealDate { constructor(...a) { a.length ? super(...a) : super(now); } }
+const use = new Function('Date', file + cut('resolveRelativeDate', 'normalizeDateRange') + cut('exactOrderDay', 'moneyFieldToNumber') +
+  ';return { iso: parseOrderDateToIso, csv: formatCsvDate, exact: exactOrderDay, day: newYorkDay }')(Now);
+const sec = (t) => Date.parse(t) / 1000;
+console.log(JSON.stringify({
+  zone: new Date(now).getHours(),
+  words: ['Today', 'Yesterday', 'Dec 31, 2026'].map((w) => [use.iso(w), use.csv(w, 'DD/MM/YYYY')]),
+  since: use.day(-2),
+  exact: [{ create_timestamp: sec('2027-01-01T01:30:00Z') }, { created_timestamp: String(sec('2027-01-01T05:00:01Z')) },
+    { creation_tsz: now }, { order_date: sec('2026-12-31T00:00:00Z') }, { order_date: 'Dec 31, 2026' }, {}, null].map(use.exact),
+}));
+"""
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="needs Node to run the extension's own code")
+@pytest.mark.parametrize("clock, hour", [("Asia/Karachi", 6), ("America/New_York", 20), ("Australia/Sydney", 12)])
+def test_the_order_day_is_the_one_in_new_york_whatever_the_clock_of_the_laptop(clock, hour):
+    """2027-01-01: an order of the evening in New York was saved with the next day on a laptop in Pakistan time."""
+    out = subprocess.run(["node", "-e", ORDER_DAY, str(EXTENSION)], capture_output=True, text=True, check=True,
+                         env={**os.environ, "TZ": clock}).stdout
+    got = json.loads(out)
+    assert got["zone"] == hour  # the made-up clock is used
+    assert got["words"] == [["2026-12-31", "31/12/2026"], ["2026-12-30", "30/12/2026"], ["2026-12-31", "31/12/2026"]]
+    assert got["since"] == "2026-12-29"
+    assert got["exact"] == ["2026-12-31", "2027-01-01", "2026-12-31", "2026-12-31", "", "", ""]
+
+
+def test_how_the_dates_were_found_is_not_a_note_on_the_orders_page(laptop):
+    said = DONE + " Order dates: 2 from Etsy's order time, 1 as the page shows them."
+    assert fetch(laptop, Page(lines=[said]))[1] == ""
+    assert fetch(laptop, Page(lines=[said + " Left out 1: 42 (no SKU)."]))[1] == "Left out 1: 42 (no SKU)."
 
 
 @pytest.mark.parametrize("line, note", [

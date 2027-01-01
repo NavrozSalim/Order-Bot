@@ -135,11 +135,11 @@
     return false;
   }
 
+  // "today" or "in 2 days" as a day in New York (newYorkDay is in orders-file.js).
   function resolveRelativeDate(raw) {
     const trimmed = String(raw || '').trim();
     if (!trimmed) return '';
     const lower = trimmed.toLowerCase();
-    const base = new Date();
     let offsetDays = null;
 
     if (/\btoday\b/.test(lower)) offsetDays = 0;
@@ -150,14 +150,7 @@
       if (inDays) offsetDays = parseInt(inDays[1], 10);
     }
 
-    if (offsetDays !== null) {
-      const d = new Date(base.getFullYear(), base.getMonth(), base.getDate() + offsetDays);
-      const yyyy = d.getFullYear();
-      const mm = String(d.getMonth() + 1).padStart(2, '0');
-      const dd = String(d.getDate()).padStart(2, '0');
-      return `${yyyy}-${mm}-${dd}`;
-    }
-    return trimmed;
+    return offsetDays === null ? trimmed : newYorkDay(offsetDays);
   }
 
   // "Dec 31" without a year, read in January, is last year's: the year that puts the date closest to today.
@@ -556,15 +549,6 @@
     return '';
   }
 
-  // "today", "tomorrow", "yesterday" or "in 2 days" as a day in New York, whatever the clock of the laptop: these are US shops.
-  function newYorkDay(words) {
-    const w = words.toLowerCase();
-    const days = w === 'today' ? 0 : w === 'tomorrow' ? 1 : w === 'yesterday' ? -1 : parseInt(w.replace(/\D+/g, ''), 10);
-    const d = new Date(`${new Date().toLocaleDateString('sv-SE', { timeZone: 'America/New_York' })}T00:00:00Z`);
-    d.setUTCDate(d.getUTCDate() + days);
-    return d.toISOString().slice(0, 10);
-  }
-
   // "Ship by Jan 4, 2027 Ordered Jan 1, 2027" -> "Jan 4, 2027", "Ship today" -> that day; the "Ordered" day is never taken.
   function extractShipByFromLines(lines, card) {
     const explicit = cleanText(
@@ -582,7 +566,7 @@
     }
     for (const line of said) {
       const m = line.match(/^(?:Ship|Dispatch)\s+(?:by\s*:?\s*)?(today|tomorrow|yesterday|in\s+\d+\s+days?)\b/i);
-      if (m) return newYorkDay(m[1]);
+      if (m) return resolveRelativeDate(m[1]);
     }
     return '';
   }
@@ -1287,6 +1271,19 @@
     return d.toISOString().slice(0, 10);
   }
 
+  // The New York day of the order time in Etsy's own data, or '' when it has none. The day that the page shows can follow
+  // the clock of the laptop: in Pakistan an order of the evening in New York is one of the next day.
+  function exactOrderDay(receipt) {
+    for (const key of ['create_timestamp', 'created_timestamp', 'created_tsz', 'creation_tsz', 'order_date']) {
+      let seconds = Number(receipt?.[key]);
+      if (seconds > 1e11) seconds /= 1000;
+      if (!(seconds > 1e9 && seconds < 1e10)) continue;
+      const timeZone = seconds % 86400 === 0 ? 'UTC' : 'America/New_York';  // midnight UTC is a day without a time
+      return new Date(seconds * 1000).toLocaleDateString('sv-SE', { timeZone });
+    }
+    return '';
+  }
+
   function moneyFieldToNumber(val) {
     if (val == null) return 0;
     if (typeof val === 'number') return val;
@@ -1311,13 +1308,9 @@
       );
       const detailUrl = detailLinkEl ? detailLinkEl.getAttribute('href') : '';
 
-      let orderDate = extractDateFromLines(cardLines, card);
-      if (!orderDate && jsonReceipt) {
-        orderDate =
-          formatUnixTimestamp(jsonReceipt.create_timestamp || jsonReceipt.created_tsz) ||
-          jsonReceipt.order_date ||
-          '';
-      }
+      const exactDay = exactOrderDay(jsonReceipt);
+      if (exactDay) exactDays.add(String(orderId));
+      const orderDate = exactDay || extractDateFromLines(cardLines, card) || String(jsonReceipt?.order_date || '');
 
       let shipByDate = extractShipByFromLines(cardLines, card);
       if (!shipByDate && jsonReceipt?.expected_ship_date) {
@@ -1841,10 +1834,12 @@
     }
 
     const cleanApiBuyer = sanitizeBuyerName(jr.name || jr.buyer_name || '');
+    const exactDay = exactOrderDay(jr);
+    if (exactDay) exactDays.add(String(row.orderId));
 
     return {
       ...row,
-      orderDate: row.orderDate || formatUnixTimestamp(jr.create_timestamp || jr.created_tsz),
+      orderDate: exactDay || row.orderDate,
       buyerName:
         isInvalidBuyerName(row.buyerName) && !isInvalidBuyerName(cleanApiBuyer)
           ? cleanApiBuyer
@@ -2413,6 +2408,9 @@
   function normalizeTitleKey(t) {
     return String(t || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
   }
+
+  // Orders whose day comes from Etsy's own order time.
+  const exactDays = new Set();
 
   // Orders the web app has already: they are not opened.
   let knownOrders = new Set();
@@ -3028,7 +3026,7 @@
       }
     }
 
-    return { rows: allRows, pagesScanned, rawRowsCount, listed: Array.from(listed) };
+    return { rows: allRows, pagesScanned, rawRowsCount, listed: Array.from(listed), exactDays: Array.from(exactDays) };
   }
 
   window.__ORDER_HARVEST_LISTENER__ = (msg, _sender, sendResponse) => {

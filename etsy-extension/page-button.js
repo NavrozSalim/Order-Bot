@@ -44,12 +44,6 @@
     }
   }
 
-  function dayFromNow(days) {
-    const now = new Date();
-    const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() + days);
-    return [d.getFullYear(), d.getMonth() + 1, d.getDate()].map((n) => String(n).padStart(2, '0')).join('-');
-  }
-
   // The number on Etsy's "New" tab, so that an order that could not be read is never missed without a word.
   function newOrders() {
     for (const el of document.querySelectorAll('a, button, [role="tab"]')) {
@@ -93,7 +87,7 @@
       for (let i = 0; i < 40 && !harvest.countOrders(); i++) await wait(500);  // the list builds itself after loading
       const shown = newOrders();
       const bot = asked();
-      const since = bot ? bot.since : dayFromNow(-DAYS);
+      const since = bot ? bot.since : newYorkDay(-DAYS);
       const known = new Set(bot ? bot.known : []);
       const found = await harvest.scrapeOrders({
         autoPaginate: true, autoClickOrders: true, maxPages: defaults.maxPages || 10, statusFilter: 'all',
@@ -114,8 +108,10 @@
         throw new Error(`Etsy shows ${shown} new order${shown === 1 ? '' : 's'}, but none could be read. Etsy may have changed its page.`);
       }
       await saveFile(buildCsv(rows, defaults.columns, ',', true, 'DD/MM/YYYY'), 'etsy-orders');
+      const exact = new Set(rows.map((row) => row.orderId).filter((id) => found.exactDays.includes(id))).size;
       const names = older.slice(0, NAMED).join(', ') + (older.length > NAMED ? ' ...' : '');
       say('done', `${orders} new order${orders === 1 ? '' : 's'} saved.` +
+        (orders ? ` Order dates: ${exact} from Etsy's order time, ${orders - exact} as the page shows them.` : '') +
         (read > missing.length ? ` ${read - missing.length} in SellerPilot already.` : '') +
         (leftOut.length ? ` Left out ${leftOut.length}: ${leftOut.join(', ')}.` : '') +
         (older.length ? ` Placed before ${since} and not saved: ${older.length} (${names}).` : '') +
