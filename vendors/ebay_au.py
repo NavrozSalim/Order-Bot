@@ -26,8 +26,8 @@ from core import ebay_rates
 from core.address import split_name
 from core.attention import wait_for_human
 from core.price import parse_price
-from .base import (ChallengeError, VendorError, address_keys, body_text, choose_state, click_loc, click_optional,
-                   fill_field, first_visible, pause, settle, wait_visible)
+from .base import (ChallengeError, VendorError, address_choices, body_text, choose_state, click_loc, click_optional,
+                   fill_field, first_visible, pause, settle, shows_all, wait_visible)
 from .ebay import Ebay
 
 log = logging.getLogger("orderbot")
@@ -141,7 +141,7 @@ class EbayAU(Ebay):
         the Change under Send to and choose the customer's address (its "Select" link, or its radio button and a
         confirm button), with a real click. Up to SEND_TO_WAIT_S seconds; the order is only bought when Send to
         shows the customer's address."""
-        keys = [part.lower() for _, part in address_keys(line)]
+        choices = [[part.lower() for _, part in keys] for keys in address_choices(line)]
         deadline = time.monotonic() + SEND_TO_WAIT_S
         opened = 0
         self.address_list_seen = False
@@ -150,10 +150,14 @@ class EbayAU(Ebay):
                 continue
             if self.send_to_is_customer(page, line):
                 return True
-            try:
-                picked = page.evaluate(_MARK_CUSTOMER_JS, keys) or ""
-            except Exception:
-                picked = ""
+            picked = ""
+            for keys in choices:
+                try:
+                    picked = page.evaluate(_MARK_CUSTOMER_JS, keys) or ""
+                except Exception:
+                    picked = ""
+                if picked in ("select", "radio", "chosen"):
+                    break
             if picked in ("select", "radio", "chosen"):
                 log.info("      Send to: choose the customer's address (%s)", picked)
                 if picked != "chosen":
@@ -197,9 +201,8 @@ class EbayAU(Ebay):
         words = re.findall(r"[a-z0-9]+", shown)
         if "select" in words or words.count("edit") > 1 or words.count(self.COUNTRY_WORD) > 1:
             return False  # the list of addresses is open (Select / Edit links, several addresses): not decided yet
-        text = " " + " ".join(words) + " "
-        keys = address_keys(line)
-        return bool(keys) and all(f" {part.lower()} " in text for _, part in keys)
+        text = " " + " ".join(words).upper() + " "
+        return any(shows_all(text, keys) for keys in address_choices(line))
 
     def add_customer_address(self, page, line):
         log.info("      Send to: Change")

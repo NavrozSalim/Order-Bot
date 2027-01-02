@@ -1002,14 +1002,19 @@ class Vendor:
     def confirm_address_shown(self, page, line):
         """Before ordering: the page must show the customer's postcode, house number and street name.
 
-        Case, punctuation, line breaks and street-type spelling (Grove / Gr / Grv) do not matter.
+        Case, punctuation, line breaks and street-type spelling (Grove / Gr / Grv) do not matter. For a US ZIP code with
+        another ending see address_choices.
         """
-        keys = address_keys(line)
+        keys, *others = address_choices(line)
         text, missing = "", [label for label, _ in keys]
         for _ in range(ADDRESS_WAIT_SECONDS // 2):  # the address section loads after the order button
             text = " " + _norm(full_page_text(page)) + " "
             missing = [label for label, part in keys if f" {part} " not in text]
             if not missing:
+                return
+            if any(shows_all(text, other) for other in others):
+                log.info("      the shop shows another ending of the ZIP code than the order (%s); the name, street and "
+                         "5-digit ZIP code are the customer's", line.postcode)
                 return
             try:
                 page.wait_for_timeout(2000)
@@ -1040,6 +1045,22 @@ def address_keys(line):
     if names:
         keys.append(("street name", names[0]))
     return keys
+
+
+def address_choices(line):
+    """The lists of (label, word) pairs of which one must be shown completely: address_keys, and for a US ZIP code with 9
+    digits also its first 5 with the customer's name. Shops put their own last 4 digits on an address ("06400-1111"
+    becomes "06400-2222"). The name is asked then, because a neighbour can have the same street and 5 digits."""
+    keys = address_keys(line)
+    name, postcode = _norm(getattr(line, "ship_name", "")), _norm(line.postcode)
+    if not name or not re.fullmatch(r"\d{5} \d{4}", postcode):
+        return [keys]
+    return [keys, [("name", name), ("postcode", postcode[:5])] + [k for k in keys if k[0] != "postcode"]]
+
+
+def shows_all(text, keys):
+    """``text``: the page's words as _norm writes them, with a space before and after."""
+    return bool(keys) and all(f" {part} " in text for _, part in keys)
 
 
 ADDRESS_WAIT_SECONDS = 20

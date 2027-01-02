@@ -11,7 +11,7 @@ from core.price import parse_price
 from core.stock import IN_STOCK_NO_NUMBER, parse_stock
 from .base import (goto, click_loc, scroll_to, type_into, Vendor, VendorError, body_text, choose_state, click_optional,
                    click_required, fill_field, card_shown, listed_cards, shown_card,
-                   address_keys, find_required, first_visible, page_buttons, settle, wait_visible)
+                   address_choices, find_required, first_visible, page_buttons, settle, wait_visible)
 from . import product_id, typed_addresses
 
 log = logging.getLogger("orderbot")
@@ -619,11 +619,14 @@ class Amazon(Vendor):
     @staticmethod
     def select_customer_address(page, line):
         """Tick the radio of the saved address that has the customer's postcode, house number and street."""
-        keys = [k for _, k in address_keys(line)]
-        try:
-            ok = page.evaluate(_SELECT_ADDRESS_JS, keys)
-        except Exception:
-            return False
+        ok = False
+        for keys in address_choices(line):
+            try:
+                ok = page.evaluate(_SELECT_ADDRESS_JS, [k for _, k in keys])
+            except Exception:
+                return False
+            if ok:
+                break
         if ok:
             settle(page, 600)
         return bool(ok)

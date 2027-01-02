@@ -153,6 +153,9 @@ number `UNREAD` (so a rerun cannot buy it twice) and an error asking you to chec
   the link is opened one more time, then the line is `failed` ("Amazon opened ASIN ..., this order needs ...") and nothing
   is bought. A page that shows no ID is not bought from either. The same check runs before a price is reported to the web
   app. eBay has one item number for all colours and sizes of a listing, so a wrong choice there is not seen by this check.
+* **US ZIP code with 9 digits.** Shops put their own last 4 digits on an address (the order says 06400-1111, Amazon shows
+  06400-2222). The order is bought when the first 5 digits, the customer's name, the house number and the street name are
+  on the checkout page; until 2027-01-02 it stopped with "address not confirmed (missing postcode)".
 * **Customer postcode on the product page.** Right after the product page opens, before stock and price are read:
   * Amazon AU: "Deliver to" at the top of the page is set to the customer's postcode (the postcode,
     then the customer's suburb from Amazon's list for it, then Apply; no matching suburb picks that postcode's first
