@@ -28,6 +28,7 @@
 
   // "Springfield, IL 62704": the last line of a US address when Etsy shows no country below it.
   const US_CITY_LINE = /,\s*[A-Z]{2}\s+\d{5}(?:-\d{4})?$/;
+  const US_STATE_ZIP = /^[A-Z]{2}\s+\d{5}(?:-\d{4})?$/;
 
   const US_COUNTRY = /^(?:United States(?: of America)?|USA?)$/i;
 
@@ -35,7 +36,7 @@
   const NEVER_PRESS = /order\s*history|cancel|message|contact|print|track|more\s*actions|refund|mark|complete|ship|label|buy|pay|update|edit|delete|archive|review|note|gift|help|report/i;
 
   function hasFullAddress(a) {
-    return Boolean(a && a.line1 && a.city && a.state && a.zip);
+    return Boolean(a && a.line1 && a.city && a.state && /\d/.test(a.zip || ''));
   }
 
   // A tracking number has digits: "Tracking information" and a link with "track" in its address are none, and an open
@@ -301,6 +302,37 @@
     );
   }
 
+  const STATE_NAMES = Object.fromEntries((
+    'AL Alabama|AK Alaska|AZ Arizona|AR Arkansas|CA California|CO Colorado|CT Connecticut|DE Delaware|' +
+    'DC District of Columbia|FL Florida|GA Georgia|HI Hawaii|ID Idaho|IL Illinois|IN Indiana|IA Iowa|KS Kansas|' +
+    'KY Kentucky|LA Louisiana|ME Maine|MD Maryland|MA Massachusetts|MI Michigan|MN Minnesota|MS Mississippi|' +
+    'MO Missouri|MT Montana|NE Nebraska|NV Nevada|NH New Hampshire|NJ New Jersey|NM New Mexico|NY New York|' +
+    'NC North Carolina|ND North Dakota|OH Ohio|OK Oklahoma|OR Oregon|PA Pennsylvania|PR Puerto Rico|' +
+    'RI Rhode Island|SC South Carolina|SD South Dakota|TN Tennessee|TX Texas|UT Utah|VT Vermont|VA Virginia|' +
+    'WA Washington|WV West Virginia|WI Wisconsin|WY Wyoming'
+  ).split('|').map((s) => [s.slice(0, 2), s.slice(3).toLowerCase()]));
+
+  // A buyer can type the state (or the ZIP code, or USA) in the city field too: "Springfield, CT" with the state CT is
+  // the city Springfield.
+  function cityName(text, state) {
+    const code = String(state || '').toUpperCase();
+    const parts = String(text || '').split(',').map((p) => p.trim()).filter(Boolean);
+    const isCity = (part) => {
+      const t = part.replace(/\s*\d{5}(?:-\d{4})?$/, '').replace(/\./g, '');
+      return t && t.toUpperCase() !== code && t.toLowerCase() !== STATE_NAMES[code] && !US_COUNTRY.test(t);
+    };
+    while (parts.length > 1 && !isCity(parts[parts.length - 1])) parts.pop();
+    return parts.join(', ');
+  }
+
+  // "Springfield, CT 06400" and "Springfield, CT, CT 06400" -> { city, state, zip }. null for any other line, also for a
+  // street and a city on one line: a wrong address is never passed on.
+  function usCityLine(line) {
+    const m = /^(.+),\s*([A-Z]{2})\s+(\d{5}(?:-\d{4})?)$/.exec(String(line || '').trim());
+    const city = m ? cityName(m[1], m[2]) : '';
+    return city && !city.includes(',') ? { city, state: m[2], zip: m[3] } : null;
+  }
+
   function parseAddressLines(rawLines, buyerName) {
     const cleanBuyer = sanitizeBuyerName(buyerName).toLowerCase();
     const filtered = rawLines
@@ -314,6 +346,13 @@
       );
 
     const firstLine = filtered[0] || '';
+    // The list shows only the name and "Springfield, CT". That is no address: the opened order has it.
+    if (
+      filtered.length === 2 &&
+      (/,\s*[A-Z]{2}$/.test(filtered[1]) || (usCityLine(filtered[1]) && filtered[0].toLowerCase() === cleanBuyer))
+    ) {
+      return { line1: '', city: '', state: '', zip: '', country: '', firstLine };
+    }
     if (
       filtered.length > 2 &&
       ((cleanBuyer && filtered[0].toLowerCase() === cleanBuyer) ||
@@ -334,7 +373,7 @@
       if (
         lines.length > 0 &&
         /^[A-Z]{2}\s+[\w-]+$/.test(part) &&
-        !/,/.test(lines[lines.length - 1]) &&
+        (!/,/.test(lines[lines.length - 1]) || (US_STATE_ZIP.test(part) && !US_CITY_LINE.test(lines[lines.length - 1]))) &&
         lines.length >= 2
       ) {
         lines[lines.length - 1] = `${lines[lines.length - 1]}, ${part}`;
@@ -346,7 +385,7 @@
         /^[A-Z]{2}$/.test(lines[lines.length - 1])
       ) {
         lines[lines.length - 1] = `${lines[lines.length - 1]} ${part}`;
-        if (lines.length >= 2 && !/,/.test(lines[lines.length - 2])) {
+        if (lines.length >= 2 && !US_CITY_LINE.test(lines[lines.length - 2])) {
           const stZip = lines.pop();
           lines[lines.length - 1] = `${lines[lines.length - 1]}, ${stZip}`;
         }
@@ -357,7 +396,8 @@
 
     // A US address ends with its city line, or with the country below it. What comes after (an item's title) is not
     // part of it: taken along, it would move every part of the address one line.
-    const cityAt = lines.findIndex((l, i) => i > 0 && US_CITY_LINE.test(l));
+    const clear = lines.findIndex((l, i) => i > 0 && usCityLine(l));
+    const cityAt = clear > 0 ? clear : lines.findIndex((l, i) => i > 0 && US_CITY_LINE.test(l));
     if (cityAt > 0) lines.splice(cityAt + (US_COUNTRY.test(lines[cityAt + 1] || '') ? 2 : 1));
 
     if (lines.length === 0) return { line1: '', city: '', state: '', zip: '', country: '', firstLine };
@@ -370,8 +410,15 @@
     let state = '';
     let zip = '';
     const normalizedCsz = cityStateZip.replace(/\s*,\s*,\s*/g, ', ').replace(/\s+/g, ' ').trim();
+    const us = usCityLine(normalizedCsz);
+    if (!us && lines.some((l) => US_CITY_LINE.test(l))) {
+      // A US address whose city line is not clear, or has the street on it: a person has to look at it.
+      return { line1, city: '', state: '', zip: '', country: '', firstLine };
+    }
     const usMatch = normalizedCsz.match(/^([^,]+),\s*([A-Z]{2})\s+([\w-]+)$/);
-    if (usMatch) {
+    if (us) {
+      ({ city, state, zip } = us);
+    } else if (usMatch) {
       city = usMatch[1].trim();
       state = usMatch[2].trim();
       zip = usMatch[3].trim();
@@ -459,7 +506,8 @@
     }
 
     for (let i = 1; i < cardLines.length; i++) {
-      if (/^[^,]{2,40},\s*[A-Z]{2}\s+\d{5}(?:-\d{4})?$/.test(cardLines[i])) {
+      const place = usCityLine(cardLines[i]);
+      if (place && place.city.length >= 2 && place.city.length <= 40) {
         const start = Math.max(0, i - 2);
         const end = Math.min(cardLines.length, i + 2);
         const slice = cardLines.slice(start, end).filter((l) => !isUiActionText(l) && !isEmailLike(l) && !isPhoneOrVerificationLine(l));
@@ -1361,7 +1409,7 @@
       const addr = parseAddressLines(rawAddrLines, buyerName);
       if (!addr.line1 && jsonReceipt) {
         addr.line1 = [jsonReceipt.first_line, jsonReceipt.second_line].filter(Boolean).join(', ');
-        addr.city = jsonReceipt.city || addr.city;
+        addr.city = cityName(jsonReceipt.city, jsonReceipt.state) || addr.city;
         addr.state = jsonReceipt.state || addr.state;
         addr.zip = jsonReceipt.zip || addr.zip;
         addr.country = jsonReceipt.country_name || jsonReceipt.country_iso || addr.country;
@@ -1859,7 +1907,7 @@
           : row.buyerName,
       shipAddressLine1:
         row.shipAddressLine1 || [jr.first_line, jr.second_line].filter(Boolean).join(', '),
-      shipCity: row.shipCity || jr.city || '',
+      shipCity: row.shipCity || cityName(jr.city, jr.state),
       shipState: row.shipState || jr.state || '',
       shipZip: row.shipZip || jr.zip || '',
       shipCountry: row.shipCountry || jr.country_name || jr.country_iso || '',

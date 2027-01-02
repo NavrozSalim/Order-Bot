@@ -294,7 +294,8 @@ laptop awake and unlocked) and **<account> Reverb sign-in** (opens Reverb in tha
   one without its address), the bot reads the list again for only those, twice at most, and puts them in the same file. What
   is missing after that is named on the Orders page. An order without a SKU is not looked for again. The bot window shows
   "orders are missing, so the list is read again for those". Needs extension 1.5.3 for the slow pages; with an older one in
-  Chrome the Orders page asks for the reload arrow.
+  Chrome the Orders page asks for the reload arrow. Since 1.5.4 an order whose buyer typed the state in the city field too
+  ("Springfield, CT, CT 06400") is read; before, it was left out with "no ZIP code".
 - **Order date:** the file's Order Date is the day the order was placed, in New York. The extension takes it from the order
   time in Etsy's data when the page has it, else from the day that Etsy's page shows. The bot window says how many of each
   ("Order dates: 3 from Etsy's order time, 0 as the page shows them"). A day that the page shows can follow the clock of the

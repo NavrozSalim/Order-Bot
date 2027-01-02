@@ -115,6 +115,8 @@ function whyIncomplete(row) {
   if (!text(row.shipCity)) return 'no city';
   if (us && !/^[A-Z]{2}$/i.test(text(row.shipState))) return 'no state';
   if (us && !/^\d{5}(?:-?\d{4})?$/.test(text(row.shipZip))) return 'no ZIP code';
+  // Another country, or a line that is no country at all: without these the parts are in the wrong fields.
+  if (!us && (!text(row.shipState) || !/\d/.test(text(row.shipZip)))) return 'the address could not be read';
   if (!text(row.sku)) return 'no SKU';
   if (!text(row.itemTitle) || /^Etsy (?:Order )?Item$/.test(text(row.itemTitle))) return 'no product name';
   if (!(Number(row.quantity) >= 1)) return 'no quantity';

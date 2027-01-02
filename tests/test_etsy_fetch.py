@@ -397,9 +397,19 @@ console.log(JSON.stringify({
     addr(['12 Main St', 'Apt 4', 'Springfield, IL 62704-1234']),
     addr(['12 Main St', 'Springfield, IL 62704', 'United States', 'Keyboard stand']),
     addr(['12 Main St', 'Springfield, IL 62704', 'Keyboard stand'])],
+  typed: ['Springfield, IL, IL 62704', 'Springfield, Illinois, IL 62704', 'Springfield, IL 62704, IL 62704', 'Springfield,, IL 62704',
+    'Springfield, IL, USA, IL 62704', 'springfield, il, IL 62704'].map((city) => addr(['12 Main St', city, 'United States'])),
+  parts: [addr(['12 Main St', 'Springfield, IL', 'IL 62704', 'United States']),
+    addr(['Apt 4', '12 Main St, Springfield, IL 62704', 'Springfield, IL 62704', 'United States']),
+    addr(['1 A St', 'Washington, D.C., DC 20001']), addr(['1 A St', 'New York, New York, NY 10001', 'United States']),
+    addr(['12 Main St', 'Toronto, ON K1A 0B1', 'Canada'])],
+  unclear: [['Springfield, IL'], ['Springfield, IL, IL'], ['Springfield, IL 62704'], ['12 Main St, Springfield, IL 62704'],
+    ['Elm Street, Springfield, IL 62704', 'United States'], ['12 Main St', 'Springfield, NY, IL 62704', 'United States'],
+    ['12 Main St, Springfield, IL 62704', 'United States', 'Lights, Size 5', 'Waterproof']].map((l) => addr(l).slice(1)),
   orders: completeOrders([row('1'), row('2'), row('2', { sku: '' }), row('3', { shipZip: '' }), row('4', { shipState: '' }),
     row('5', { shipCountry: 'Canada', shipState: 'ON', shipZip: 'K1A 0B1' }), row('6', { itemPrice: 0 }), row('7', { shipCity: '' }),
-    row('8', { buyerName: 'Unknown Buyer' })]),
+    row('8', { buyerName: 'Unknown Buyer' }), row('9', { shipCity: 'SW1A 1AA', shipState: '', shipZip: '', shipCountry: 'United Kingdom' }),
+    row('10', { shipCountry: 'Waterproof lights', shipState: '', shipZip: '' })]),
 }));
 """
 
@@ -439,9 +449,20 @@ def test_addresses_and_incomplete_orders():
     assert got["addresses"] == [house + ["United States"], house + [""], flat + ["United States"], flat + [""],
                                 flat[:3] + ["62704-1234", ""],
                                 house + ["United States"], house + [""]]  # an item's title below is left out
+    # The buyer typed the state in the city field too, and Etsy puts it behind the city once more: one city, one state.
+    assert got["typed"][:5] == [house + ["United States"]] * 5
+    assert got["typed"][5] == ["12 Main St", "springfield", "IL", "62704", "United States"]
+    assert got["parts"] == [house + ["United States"],
+                            ["Apt 4, 12 Main St, Springfield, IL 62704", "Springfield", "IL", "62704", "United States"],
+                            ["1 A St", "Washington", "DC", "20001", ""],
+                            ["1 A St", "New York", "NY", "10001", "United States"],
+                            ["12 Main St", "Toronto", "ON", "K1A 0B1", "Canada"]]
+    # Only a name and a place (as in the list), or a city line that is not clear: never half an address.
+    assert got["unclear"] == [["", "", "", ""]] * 7
     assert [r["orderId"] for r in got["orders"]["rows"]] == ["1", "5"] and got["orders"]["orders"] == 2
     assert got["orders"]["leftOut"] == ["2 (no SKU)", "3 (no ZIP code)", "4 (no state)", "6 (no price)", "7 (no city)",
-                                        "8 (no name)"]
+                                        "8 (no name)", "9 (the address could not be read)",
+                                        "10 (the address could not be read)"]
 
 
 # A page as Etsy lays it out: menu, tabs, search box and the list are in one box, with ``orders`` in the list.

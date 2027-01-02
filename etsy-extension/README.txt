@@ -18,6 +18,15 @@ ROMAN URDU INSTALLATION GUIDE (Urdu)
 6. Chrome toolbar mein OrderHarvest extension par click karein aur "Extract Orders & Download CSV" dabayein — aapki CSV file download ho jayegi!
 
 
+VERSION 1.5.4 (SellerPilot)
+- An order whose buyer typed the state in the city field too ("Springfield, CT, CT") is read. Before, its ZIP code was read
+  wrongly and the order was left out as "no ZIP code". The city in the file is Springfield. The same for the state's full
+  name, the ZIP code or USA in the city.
+- The list shows only the name and the city. That is no longer taken for an address, so an opened order whose address comes
+  late really gets the 3 more seconds and the second try of 1.5.3.
+- An address that is not clear (the street and the city on one line, or another country without state or ZIP code) is left
+  out and named, never saved in the wrong fields.
+
 VERSION 1.5.3 (SellerPilot)
 - Every order of the New tab is read. Before, orders could be missed when Etsy was slow: the reading began with the first
   order on the page, stopped without a word when the next page came late, and lost its place when Etsy showed the first page
