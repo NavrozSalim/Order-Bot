@@ -12,9 +12,16 @@ The extension is loaded once by hand in the Chrome profile that is signed in to 
 that. The bot never types a password and never solves a captcha: it beeps, tells the web app and waits for the person, with
 the Chrome window open. When the person is done it reads the orders from the start: the ones it opened under the check can
 be missing.
+
+Etsy draws its list in steps and can be slow, so a read can miss orders. The extension compares its count with the number on
+the New tab and names what it left out. When orders are missing, the bot reads the list again for only those.
 """
+import csv
 import functools
+import json
+import math
 import re
+import shutil
 import time
 from pathlib import Path
 
@@ -29,15 +36,20 @@ BUTTON = re.compile(r"^\s*SellerPilot: download open orders\s*$", re.I)       # 
 NEW_TAB = re.compile(r"^\s*New(?:\s*\(?\d[\d,]*\)?)?(?:\s+orders?)?\s*$", re.I)    # "New 12"
 TAB_NAMES = re.compile(r"^\s*(?:all|new|completed)\b", re.I)
 TAB_KINDS = ("tab", "link", "button", "radio")
-LAST_DAYS = "of the last"   # what the extension says since 1.5.0; before, it reads every open order
-OLD_EXTENSION = ("Chrome still has the older orders extension, which opens every New order one after the other. On the "
-                 "laptop open chrome://extensions and click the reload arrow of OrderHarvest once.")
+OLD_EXTENSION = ("Chrome still has the older orders extension, which can miss orders. On the laptop open "
+                 "chrome://extensions and click the reload arrow of OrderHarvest once.")
 NO_NEW_TAB = ("The New tab was not found on Etsy's orders page, so the orders were read from the tab that Etsy opened. "
               "Check that they are all new before you buy them.")
 LINE = re.compile(r"^\s*SellerPilot (ready|working|done|problem): (.*)$", re.I | re.S)
 READY_SECONDS = 45
 TAB_SECONDS = 15            # Etsy draws its tabs a moment after the page
-LIST_SECONDS = 4            # the list changes after New is pressed
+LIST_SECONDS = 4            # the list changes after New is pressed: at least this long, and until it stays the same
+LIST_MOST_SECONDS = 20
+PAGE_ORDERS = 20            # Etsy shows 20 or more orders on one page of the list
+ORDER_NUMBER = re.compile(r"#\s?(\d{9,11})\b")
+READ_AGAIN = 2              # times at most in one Fetch, and only while that finds more
+MISSING = re.compile(r"Etsy shows \d+ new|Page \d+ of the list|\(no (?!SKU)[^)]*\)")   # a listing can really have no SKU
+ONLY_READ = re.compile(r"Etsy shows \d+ new orders?, but only (\d+) could be read")
 START_SECONDS = 20          # the button answers at once; an older page may need a second press
 READ_MINUTES = 30           # orders are opened one after the other, with pauses
 ASK_TIMES = 3               # for a sign-in or a check, in one Fetch
@@ -63,6 +75,10 @@ class PersonNeeded(PortalError):
         self.problem = PROBLEMS[state]
         super().__init__(f"{self.problem}. Nothing was fetched. Click Fetch again and finish it in the Chrome window that "
                          "opens on the laptop: the bot waits for you there.")
+
+
+class NothingRead(PortalError):
+    """There are orders on the page, and the extension could not read any."""
 
 
 def extension_folder(root=ROOT):
@@ -137,10 +153,31 @@ def new_tab_in(view):
     return next((n for n in found if re.search(r"\d", n.name)), found[0] if found else None)
 
 
+def extension_is_new(view):
+    """Chrome keeps the version of the extension that it loaded; the bot updates only the files."""
+    version = json.loads((extension_folder() / "manifest.json").read_text(encoding="utf-8"))["version"]
+    return f"(version {version})" in line_in(view)[1]
+
+
+def wait_for_list(page, count):
+    """Wait until Etsy has drawn the list: it stays the same and has the ``count`` orders of the tab, as far as one page
+    goes. The extension looks at this too, so the bot goes on after a while."""
+    seen, same = None, 0
+    for second in range(1, LIST_MOST_SECONDS + 1):
+        page.wait_for_timeout(1000)
+        view = page.look()
+        if page_state(view) in PROBLEMS:
+            raise PersonNeeded(page_state(view))
+        now = set(ORDER_NUMBER.findall(view.text))
+        seen, same = now, same + 1 if now == seen else 0
+        if second >= LIST_SECONDS and same >= 2 and len(now) >= min(count, PAGE_ORDERS):
+            return
+
+
 def open_new_orders(page, address, root=ROOT):
     """Open the orders page on Etsy's New tab. Returns (the extension's button, what to tell the person or '')."""
     button = open_orders_page(page, address, root)
-    note = "" if LAST_DAYS in line_in(page.look())[1] else OLD_EXTENSION
+    note = "" if extension_is_new(page.look()) else OLD_EXTENSION
     tab, view = _wait_for(page, new_tab_in, TAB_SECONDS, page_state)
     if page_state(view) in PROBLEMS:
         raise PersonNeeded(page_state(view))
@@ -150,7 +187,7 @@ def open_new_orders(page, address, root=ROOT):
         return button, " ".join(filter(None, [NO_NEW_TAB, note]))
     page.press(tab)
     print("[etsy] New orders opened", flush=True)
-    page.wait_for_timeout(LIST_SECONDS * 1000)
+    wait_for_list(page, int(re.sub(r"\D", "", tab.name) or 0))
     button, view = _wait_for(page, button_in, READY_SECONDS, page_state)
     if page_state(view) in PROBLEMS:
         raise PersonNeeded(page_state(view))
@@ -192,11 +229,74 @@ def drop_unfinished(page, before, dest_dir):
         path.unlink(missing_ok=True)
 
 
-def read_orders(page, address, dest_dir, root=ROOT):
-    """Save the new orders. Returns (path, what the person has to know about them or ''). When Etsy asks for a person, also
-    in the middle, the bot waits for them and then reads from the start."""
+def read_orders(page, wanted, dest_dir, root=ROOT):
+    """Save the new orders. Returns (path, what the person has to know about them or ''). When orders are missing, the list
+    is read again for only those; what the first read saved is never lost by that."""
+    try:
+        path, said, note = read_list(page, orders_address(wanted), dest_dir, root)
+    except NothingRead as e:
+        print(f"[etsy] {e} The list is read again", flush=True)
+        path, said, note = read_list(page, orders_address(wanted), dest_dir, root)
+    for _ in range(READ_AGAIN if (wanted or {}).get("since") else 0):  # only then the extension can be told what it has
+        if not MISSING.search(said):
+            break
+        print("[etsy] orders are missing, so the list is read again for those", flush=True)
+        again = Path(dest_dir) / "again"
+        again.mkdir(exist_ok=True)
+        try:
+            known = [*order_numbers(path), *(wanted.get("known") or ())]
+            more, now_said, _ = read_list(page, orders_address({**wanted, "known": known}), again, root, asks=0)
+            added = add_orders(path, more)
+        except Exception as e:  # also a closed window: the orders of the first look are there
+            print(f"[etsy] the second look stopped ({' '.join(str(e).split())[:200] or type(e).__name__}). The orders of the "
+                  "first one are kept", flush=True)
+            break
+        finally:
+            shutil.rmtree(again, ignore_errors=True)  # customer addresses never stay
+        print(f"[etsy] {added} more order(s) found", flush=True)
+        if orders_read(now_said) >= orders_read(said):
+            said = now_said
+        if not added:
+            break
+    return path, " ".join(filter(None, [left_out(said), note]))
+
+
+def orders_read(said):
+    """How many orders the extension could read; all of them when it does not say that some are missing."""
+    found = ONLY_READ.search(said)
+    return int(found[1]) if found else math.inf
+
+
+def read_rows(path):
+    """(the header, the rows, which column has the order number) of an orders file."""
+    with open(path, encoding="utf-8-sig", newline="") as fh:
+        header, *rows = [row for row in csv.reader(fh) if row]
+    return header, rows, [h.strip().lower() for h in header].index("order id")
+
+
+def order_numbers(path):
+    _, rows, at = read_rows(path)
+    return list(dict.fromkeys(row[at] for row in rows))
+
+
+def add_orders(path, more):
+    """Put the orders of the second file that the first one lacks into the first one. Returns how many."""
+    header, rows, at = read_rows(path)
+    other, new, _ = read_rows(more)
+    if other != header:
+        return 0
+    have = {row[at] for row in rows}
+    new = [row for row in new if row[at] not in have]
+    with open(path, "w", encoding="utf-8-sig", newline="") as fh:
+        csv.writer(fh).writerows([header, *rows, *new])
+    return len({row[at] for row in new})
+
+
+def read_list(page, address, dest_dir, root=ROOT, asks=ASK_TIMES):
+    """Read the list once. Returns (path, what the extension said, what else to tell the person). When Etsy asks for a
+    person, also in the middle, the bot waits for them, ``asks`` times, and then reads from the start."""
     before, needed = page.files(), None
-    for _ in range(ASK_TIMES + 1):
+    for _ in range(asks + 1):
         if needed:
             if not person_done(page, needed):
                 break
@@ -206,7 +306,7 @@ def read_orders(page, address, dest_dir, root=ROOT):
             if needed:
                 drop_unfinished(page, before, dest_dir)
             path, said = save_orders(page, button, dest_dir)
-            return path, " ".join(filter(None, [left_out(said), note]))
+            return path, said, note
         except PersonNeeded as e:
             needed = e
     drop_unfinished(page, before, dest_dir)
@@ -240,7 +340,8 @@ def save_orders(page, button, dest_dir):
             raise PortalError("The Etsy page loaded again while the orders were read, so nothing was fetched. Leave the "
                               "bot's Chrome window alone during a Fetch, then click Fetch again.")
         if state == "problem":
-            raise PortalError(f"The orders extension stopped: {text} Nothing was fetched.")
+            kind = NothingRead if "could be read" in text or "could not be read" in text else PortalError
+            raise kind(f"The orders extension stopped: {text} Nothing was fetched.")
         if text and text != said:
             print(f"[etsy] {text}", flush=True)
             said, silent = text, 0
@@ -258,7 +359,7 @@ def save_orders(page, button, dest_dir):
 
 def left_out(note):
     """The part of the extension's last line that names orders which are not in the file."""
-    found = re.search(r"(?:Left out|Placed before|Etsy shows) \d.*", note)
+    found = re.search(r"(?:Left out|Placed before|Page|Etsy shows) \d.*", note)
     return found[0] if found else ""
 
 
@@ -270,7 +371,7 @@ def fetch_etsy_file(dest_dir, root=ROOT, chrome=etsy_chrome, wanted=None):
     started = time.monotonic()
     page = chrome(root)
     try:
-        path, note = read_orders(page, orders_address(wanted), dest_dir, root)
+        path, note = read_orders(page, wanted, dest_dir, root)
     except PortalError:
         raise
     except Exception as e:

@@ -18,6 +18,16 @@ ROMAN URDU INSTALLATION GUIDE (Urdu)
 6. Chrome toolbar mein OrderHarvest extension par click karein aur "Extract Orders & Download CSV" dabayein — aapki CSV file download ho jayegi!
 
 
+VERSION 1.5.3 (SellerPilot)
+- Every order of the New tab is read. Before, orders could be missed when Etsy was slow: the reading began with the first
+  order on the page, stopped without a word when the next page came late, and lost its place when Etsy showed the first page
+  again after an order was opened. Now it waits until the list is drawn and has the number of orders of the New tab, scrolls
+  to its end, presses Next once more when nothing happens, and goes back to the page where it was.
+- An opened order whose address or SKU comes late is looked at for 3 more seconds, and opened a second time when needed.
+- The word "tracking" on an order no longer makes it a shipped one. A tracking number has at least 6 digits.
+- All orders in one box (all that ship on one day) are read, not only the first.
+- A page of the list that did not open is named in the line next to the button. The line shows the version.
+
 VERSION 1.5.2 (SellerPilot)
 - Order Date is the day the order was placed on Etsy, in New York, from the order time in Etsy's own data when the page
   has it. Otherwise it is the day that the page shows. "Today" and "Yesterday" are days in New York too. Before, they

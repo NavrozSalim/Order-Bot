@@ -9,6 +9,12 @@
   const ORDER_PAUSE_MS = [1200, 2600];
   const DRAWER_WAIT_MS = 9000;
   const SECOND_CLICK_MS = [2500, 5000];
+  const DETAIL_LOOKS = 12;       // an opened order without its address or SKU is looked at again for 3 seconds
+  const LIST_WAIT_MS = 15000;    // for a list that is still being drawn
+  const SAME_LOOKS = 3;          // the list did not change for this many looks: it is drawn
+  const NEXT_WAIT_MS = 15000;
+  const BACK_WAIT_MS = 4000;
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const pause = ([from, to]) => new Promise((r) => setTimeout(r, from + Math.random() * (to - from)));
 
   // Progress for the popup and for the line next to the button on the page (page-button.js).
@@ -30,6 +36,13 @@
 
   function hasFullAddress(a) {
     return Boolean(a && a.line1 && a.city && a.state && a.zip);
+  }
+
+  // A tracking number has digits: "Tracking information" and a link with "track" in its address are none, and an open
+  // order must not be taken for a shipped one.
+  function realTracking(text) {
+    const t = String(text || '').trim();
+    return t.replace(/\D/g, '').length >= 6 ? t : '';
   }
 
   function decodeEntities(str) {
@@ -1163,14 +1176,17 @@
       const seenIds = new Set();
       for (const card of explicitCards) {
         const attrId = card.getAttribute('data-order-id') || card.getAttribute('data-receipt-id') || '';
-        const idMatch = (attrId || card.textContent || '').match(/\b(\d{8,12})\b/);
+        const text = card.textContent || '';
+        const idMatch = attrId ? attrId.match(/\b(\d{8,12})\b/) : text.match(/#\s?(\d{9,11})\b/) || text.match(/\b(\d{8,12})\b/);
         const orderId = idMatch ? idMatch[1] : '';
         if (orderId && !seenIds.has(orderId)) {
           seenIds.add(orderId);
           mapped.push({ orderId, card });
         }
       }
-      if (mapped.length > 0) return mapped;
+      // A box with more than one order in it (all that ship on one day) is not one order's box: then look order by order.
+      const inBoxes = explicitCards.flatMap((card) => (card.textContent || '').match(/#\d{9,11}\b/g) || []);
+      if (mapped.length > 0 && inBoxes.every((id) => seenIds.has(id.slice(1)))) return mapped;
     }
 
     const idAnchors = new Map();
@@ -1317,15 +1333,12 @@
         shipByDate = formatUnixTimestamp(jsonReceipt.expected_ship_date);
       }
 
-      let trackingNumber = cleanText(
-        card.querySelector('[data-test-id="tracking-number"], .tracking-number, a[href*="track"]')
-      );
-      if (/^(?:track|track\s+package|add\s+tracking)$/i.test(trackingNumber)) {
-        trackingNumber = '';
-      }
+      let trackingNumber = realTracking(cleanText(
+        card.querySelector('[data-test-id="tracking-number"], .tracking-number') || card.querySelector('a[href*="track"]:not([href*="/listing"])')
+      ));
       if (!trackingNumber) {
         const trMatch = cardLines.join('\n').match(/\bTracking\s*(?:number|#)?\s*[:#]?\s*([A-Z0-9-]{8,36})\b/i);
-        if (trMatch) trackingNumber = trMatch[1];
+        if (trMatch) trackingNumber = realTracking(trMatch[1]);
       }
       if (!trackingNumber && Array.isArray(jsonReceipt?.shipments) && jsonReceipt.shipments[0]) {
         trackingNumber = jsonReceipt.shipments[0].tracking_code || '';
@@ -1336,7 +1349,7 @@
         const jsStatus = String(jsonReceipt.status).toLowerCase();
         if (jsStatus.includes('cancel')) status = 'Canceled';
         else if (jsStatus.includes('complete') || jsStatus.includes('delivered')) status = 'Completed';
-        else if (jsStatus.includes('shipped') || jsonReceipt.is_shipped) status = 'Shipped';
+        else if (/^(?:shipped|dispatched)/.test(jsStatus) || jsonReceipt.is_shipped) status = 'Shipped';
       }
 
       const rawAddrLines = extractAddressLinesFromCard(card, cardLines);
@@ -2224,10 +2237,9 @@
     const buyerName = sanitizeBuyerName(extractBuyerName(lines, drawerEl, shipRecipientName));
     const addr = parseAddressLines(rawAddrLines, buyerName);
 
-    let trackingNumber = cleanText(
-      drawerEl.querySelector('[data-test-id="tracking-number"], .tracking-number, a[href*="track"]')
-    );
-    if (/^(?:track|track\s+package|add\s+tracking)$/i.test(trackingNumber)) trackingNumber = '';
+    const trackingNumber = realTracking(cleanText(
+      drawerEl.querySelector('[data-test-id="tracking-number"], .tracking-number') || drawerEl.querySelector('a[href*="track"]:not([href*="/listing"])')
+    ));
 
     let buyerNote = '';
     let giftMessage = '';
@@ -2312,7 +2324,8 @@
     }
   }
 
-  async function processSingleOrderClick(orderId, card, allPageIds) {
+  // ``enough``: has the opened order what its row in the list lacks. Its address can come a moment after its amounts.
+  async function processSingleOrderClick(orderId, card, allPageIds, enough = () => true) {
     if (!card || !card.isConnected) return null;
     try {
       if (!isElementVisible(card)) {
@@ -2368,24 +2381,25 @@
       scrollDrawerAndSubContainers(drawer);
       await new Promise((r) => setTimeout(r, 35));
       extracted = extractDetailsFromDrawer(drawer, orderId);
+      for (let w = 0; w < DETAIL_LOOKS && !enough(extracted); w++) {
+        await sleep(250);
+        drawer = findOpenedOrderDrawer(orderId, card, allPageIds) || drawer;
+        extracted = extractDetailsFromDrawer(drawer, orderId);
+      }
 
       const isMainNav = drawer.tagName === 'MAIN' || drawer.getAttribute('role') === 'main' || drawer === document.body;
-      if (isMainNav && window.location.href !== beforeUrl) {
-        try { window.history.back(); } catch {}
-        for (let w = 0; w < 25; w++) {
-          await new Promise((r) => setTimeout(r, 25));
-          if (findAllOrderCards(document).length > 0) break;
-        }
-      } else if (drawer !== card) {
+      if (drawer !== card && !isMainNav) {
         closeOpenDrawer(drawer);
         for (let w = 0; w < 4; w++) {
           await new Promise((r) => setTimeout(r, 15));
           if (!isElementVisible(drawer)) break;
         }
       }
-    } else if (window.location.href !== beforeUrl) {
+    }
+    // The order took the place of the list (its box is gone and the address is another one): back to the list.
+    if (window.location.href !== beforeUrl && !(drawer && card.isConnected)) {
       try { window.history.back(); } catch {}
-      await new Promise((r) => setTimeout(r, 60));
+      await until(() => window.location.href === beforeUrl && idsOnPage().length > 0, BACK_WAIT_MS);
     }
 
     return extracted;
@@ -2412,11 +2426,12 @@
   // Orders whose day comes from Etsy's own order time.
   const exactDays = new Set();
 
-  // Orders the web app has already: they are not opened.
+  // Orders the web app has already, and the ones this read has whole: they are not opened.
   let knownOrders = new Set();
+  let wholeOrders = new Set();
 
   function notWanted(row, dateFrom, dateTo) {
-    if (knownOrders.has(row.orderId)) return true;
+    if (knownOrders.has(row.orderId) || wholeOrders.has(row.orderId)) return true;
     if (!dateFrom && !dateTo) return false;
     if (!parseOrderDateToIso(row.orderDate)) return false;  // opened, to find its date
     return !isOrderDateInRange(row.orderDate, dateFrom, dateTo);
@@ -2436,8 +2451,16 @@
 
     const targetOrderIds = [];
     const seen = new Set();
+    const noAddress = new Set();
+    const noSku = new Set();
+    const enough = (orderId) => (d) =>
+      Boolean(d) &&
+      (!noAddress.has(orderId) || Boolean(d.addr && d.addr.line1 && d.addr.city && d.addr.zip)) &&
+      (!noSku.has(orderId) || Boolean(d.sku || (d.items || []).some((it) => it.sku)));
     for (const r of rows) {
       if (notWanted(r, dateFrom, dateTo)) continue;
+      if (!r.shipAddressLine1 || !r.shipCity || !r.shipZip) noAddress.add(r.orderId);
+      if (!r.sku) noSku.add(r.orderId);
       const card = cardByOrderId.get(r.orderId);
       const countForOrder = rowCountsByOrderId.get(r.orderId) || 1;
       const qtySumForOrder = rowQtySumByOrderId.get(r.orderId) || 1;
@@ -2467,8 +2490,6 @@
 
     for (let idx = 0; idx < targetOrderIds.length; idx++) {
       const orderId = targetOrderIds[idx];
-      const card = cardByOrderId.get(orderId);
-      if (!card) continue;
 
       reportProgress({
         type: 'HARVEST_PROGRESS',
@@ -2480,21 +2501,17 @@
       });
 
       await pause(ORDER_PAUSE_MS);
-      const details = await processSingleOrderClick(orderId, card, allPageIds);
+      const card = await cardOnPage(orderId, cardByOrderId.get(orderId), allPageIds, pageNum);
+      const details = await processSingleOrderClick(orderId, card, allPageIds, enough(orderId));
       if (details && (details.itemSubtotal > 0 || details.orderTotal > 0 || details.buyerName || details.sku || details.quantity > 1 || (details.items && details.items.length > 0))) {
         detailsByOrderId.set(orderId, details);
-      } else {
-        missedOrderIds.push(orderId);
       }
+      if (!detailsByOrderId.has(orderId) || !enough(orderId)(details)) missedOrderIds.push(orderId);
     }
 
     if (missedOrderIds.length > 0) {
-      const freshCards = findAllOrderCards(document);
-      const freshMap = new Map(freshCards.map((c) => [c.orderId, c.card]));
       for (let idx = 0; idx < missedOrderIds.length; idx++) {
         const orderId = missedOrderIds[idx];
-        const card = freshMap.get(orderId) || cardByOrderId.get(orderId);
-        if (!card) continue;
         reportProgress({
           type: 'HARVEST_PROGRESS',
           pagesScanned: pageNum,
@@ -2504,8 +2521,9 @@
           detailText: `Retrying order ${idx + 1}/${missedOrderIds.length} (#${orderId})...`,
         });
         await pause(ORDER_PAUSE_MS);
-        const retryDetails = await processSingleOrderClick(orderId, card, allPageIds);
-        if (retryDetails) {
+        const card = await cardOnPage(orderId, null, allPageIds, pageNum);
+        const retryDetails = await processSingleOrderClick(orderId, card, allPageIds, enough(orderId));
+        if (retryDetails && (!detailsByOrderId.has(orderId) || enough(orderId)(retryDetails))) {
           detailsByOrderId.set(orderId, retryDetails);
         }
       }
@@ -2839,16 +2857,38 @@
     return rows;
   }
 
-  async function ensureAllLazyRowsRendered() {
+  const idsOnPage = () => findAllOrderCards(document).map((c) => c.orderId);
+
+  // Down to the last order and back: Etsy can draw the rows below only then.
+  async function scrollThroughList() {
     const startY = window.scrollY;
     const totalH = document.body ? document.body.scrollHeight : 0;
-    if (totalH > window.innerHeight * 1.4) {
-      const steps = Math.min(3, Math.ceil(totalH / Math.max(1000, window.innerHeight)));
-      for (let i = 1; i <= steps; i++) {
-        window.scrollTo(0, Math.round((totalH * i) / steps));
-        await new Promise((r) => setTimeout(r, 30));
-      }
-      window.scrollTo(0, startY);
+    const steps = Math.min(15, Math.ceil(totalH / Math.max(400, window.innerHeight)));
+    for (let i = 1; i < steps; i++) {
+      window.scrollTo(0, Math.round((totalH * i) / (steps - 1)));
+      await sleep(40);
+    }
+    const cards = findAllOrderCards(document);
+    if (cards.length) {
+      cards[cards.length - 1].card.scrollIntoView({ block: 'end' });  // also when only the list itself can be scrolled
+      await sleep(40);
+      cards[0].card.scrollIntoView({ block: 'center' });
+    }
+    window.scrollTo(0, startY);
+  }
+
+  // Etsy draws the list in steps. Wait until it stays the same, and longer while orders are missing and there is no next
+  // page to find them on. ``missing(ids)``: does Etsy's New tab say that there are more than these.
+  async function listIsDrawn(missing) {
+    let before = null;
+    let same = 0;
+    for (const end = Date.now() + LIST_WAIT_MS; Date.now() < end; ) {
+      await scrollThroughList();
+      const ids = idsOnPage();
+      same = ids.join() === before ? same + 1 : 0;
+      before = ids.join();
+      if (same >= SAME_LOOKS && (!missing(ids) || (ids.length && findNextPage()))) return;
+      await sleep(500);
     }
   }
 
@@ -2866,30 +2906,90 @@
     return null;
   }
 
-  function findLiveNextPageButton() {
-    const candidates = Array.from(
-      document.querySelectorAll(
-        'button[aria-label*="Next"], nav[aria-label*="Pagination"] button, [data-test-id*="next-page"], button[data-page]'
-      )
+  const NEXT_NAME = /^(?:go to )?(?:the )?next(?: page)?(?: of (?:orders|results))?$|^next page\b/i;
+  const NEXT_ARROW = /^[>›»→]$/;
+  const PAGE_NUMBERS = '[aria-label*="pagin" i], [class*="pagin" i], [data-clg-id*="pagin" i], [data-test-id*="pagin" i]';
+
+  // What opens the next page of the list: its Next button or link, or the number after the page that is open.
+  function findNextPage() {
+    const names = (el) => [el.getAttribute('aria-label'), cleanText(el), el.getAttribute('title')].map((n) => (n || '').trim());
+    const usable = (el) =>
+      !el.disabled && el.getAttribute('aria-disabled') !== 'true' && !/\bdisabled\b/i.test(el.getAttribute('class') || '');
+    const shown = (list) => list.find((el) => el.getClientRects().length > 0) || list[0] || null;
+    const all = Array.from(document.querySelectorAll('a, button, [role="button"], [role="link"]')).filter(
+      (el) => usable(el) && !el.closest('[role="dialog"], [aria-modal="true"]')
     );
-    for (const btn of candidates) {
-      if (btn.disabled || btn.getAttribute('aria-disabled') === 'true') continue;
-      const label = (btn.getAttribute('aria-label') || cleanText(btn)).toLowerCase();
-      if (label.includes('next') || label === '>' || label === '›') {
-        return btn;
-      }
-    }
-    return null;
+    const inNumbers = all.filter((el) => el.closest(PAGE_NUMBERS));
+    const next =
+      shown(inNumbers.filter((el) => el.getAttribute('rel') === 'next' || names(el).some((n) => NEXT_NAME.test(n) || NEXT_ARROW.test(n)))) ||
+      shown(all.filter((el) => el.getAttribute('rel') === 'next' || names(el).some((n) => NEXT_NAME.test(n))));
+    if (next) return next;
+    const numberOf = (el) => Number((/^(?:(?:go to |current )?page )?(\d{1,3})$/i.exec(cleanText(el)) || [])[1] || 0);
+    const open = Array.from(
+      document.querySelectorAll('[aria-current="page"], [aria-current="true"], [aria-selected="true"], .is-selected, .wt-is-selected')
+    ).find((el) => el.closest(PAGE_NUMBERS) && numberOf(el));
+    return open ? shown(inNumbers.filter((el) => numberOf(el) === numberOf(open) + 1)) : null;
   }
 
-  async function waitForDomOrderIdsToChange(prevSignature) {
-    for (let i = 0; i < 60; i++) {
-      await new Promise((r) => setTimeout(r, 250));
-      const cards = findAllOrderCards(document);
-      const sig = cards.map((c) => c.orderId).join(',');
-      if (sig && sig !== prevSignature) return true;
+  async function until(check, ms) {
+    for (const end = Date.now() + ms; ; ) {
+      const got = check();
+      if (got || Date.now() >= end) return got;
+      await sleep(250);
+    }
+  }
+
+  const withoutHash = (url) => String(url || '').split('#')[0];
+
+  // Open the next page and wait for other orders. Pressed once more when nothing changes. False when it does not open.
+  async function openNextPage(presses = 2) {
+    const before = idsOnPage().join();
+    const changed = () => {
+      const now = idsOnPage().join();
+      return Boolean(now) && now !== before;
+    };
+    for (let turn = 0; turn < presses; turn++) {
+      const next = await until(findNextPage, BACK_WAIT_MS);  // drawn after the orders
+      if (!next) return false;
+      await pause(ORDER_PAUSE_MS);
+      // A link that Etsy's page does not open by itself would load the page again and end the reading.
+      let loads = false;
+      const onlyInPage = (e) => {
+        const link = !e.defaultPrevented && e.target.closest && e.target.closest('a[href]');
+        loads = Boolean(link) && withoutHash(link.href) !== withoutHash(location.href);
+        if (loads) e.preventDefault();
+      };
+      window.addEventListener('click', onlyInPage);
+      try {
+        next.click();
+      } finally {
+        window.removeEventListener('click', onlyInPage);
+      }
+      if (await until(changed, loads ? 1000 : NEXT_WAIT_MS)) return true;
+      if (loads) return false;
     }
     return false;
+  }
+
+  // Closing an opened order can show another page of the list, or draw this one again. Goes on to the page with ``ids``.
+  async function backOnPage(ids, pageNum) {
+    const here = () => {
+      const now = new Set(idsOnPage());
+      return ids.filter((id) => now.has(id)).length * 2 >= ids.length;
+    };
+    for (let turn = 1; turn < pageNum; turn++) {
+      if (await until(here, BACK_WAIT_MS)) return true;
+      if (!(await openNextPage())) break;
+    }
+    return until(here, BACK_WAIT_MS);
+  }
+
+  // The order's box in the list as it is now.
+  async function cardOnPage(orderId, card, allPageIds, pageNum) {
+    if (card && card.isConnected) return card;
+    await backOnPage(allPageIds, pageNum);
+    const found = () => findAllOrderCards(document).find((c) => c.orderId === orderId);
+    return (await until(found, BACK_WAIT_MS))?.card || null;
   }
 
   async function scrapeOrders({
@@ -2901,15 +3001,19 @@
     dateTo = '',
     known = [],
     everyPage = false,
+    shown = 0,  // how many orders Etsy's tab says there are; 0 when it does not say
   }) {
     knownOrders = new Set(known);
+    wholeOrders = new Set();
     const listed = new Map();  // every order on the pages: its number and its day ('' when the page does not say it)
     jsonEndpointBroken = false;
     cachedJsonTemplate = '';
     const { from: normFrom, to: normTo } = normalizeDateRange(dateFrom, dateTo);
     const hasDateFilter = Boolean(normFrom || normTo);
-    const allRows = [];
-    const seenOrderItems = new Set();
+    const rowsOf = new Map();  // order number -> its rows
+    const countRows = () => Array.from(rowsOf.values()).flat();
+    const missing = (ids) => new Set([...listed.keys(), ...ids]).size < shown;
+    let notOpened = 0;  // the page of the list that did not open
     let currentDoc = document;
     let currentUrl = window.location.href;
     let pagesScanned = 0;
@@ -2917,7 +3021,7 @@
     let usingLiveDomPagination = false;
     let sawDateAtOrAfterFrom = false;
 
-    await ensureAllLazyRowsRendered();
+    await listIsDrawn(missing);
 
     while (currentDoc && pagesScanned < (autoPaginate ? maxPages : 1)) {
       pagesScanned += 1;
@@ -2933,6 +3037,8 @@
       });
       rawRowsCount += pageRows.length;
 
+      const pageRowsOf = new Map();
+      const seenOrderItems = new Set();
       let pageValidDates = 0;
       let pageDatesAllOlderThanFrom = Boolean(normFrom);
       for (const row of pageRows) {
@@ -2964,14 +3070,21 @@
           delete cleanRow._itemIdx;
           delete cleanRow._txId;
           delete cleanRow._qtyMatched;
-          allRows.push(cleanRow);
+          pageRowsOf.set(row.orderId, [...(pageRowsOf.get(row.orderId) || []), cleanRow]);
         }
+      }
+      // An order can be on two pages, when a new one came in meanwhile: the whole one counts.
+      for (const [id, orderRows] of pageRowsOf) {
+        if (wholeOrders.has(id)) continue;
+        const whole = !orderRows.some(whyIncomplete);
+        if (whole || !rowsOf.has(id)) rowsOf.set(id, orderRows);
+        if (whole) wholeOrders.add(id);
       }
 
       reportProgress({
         type: 'HARVEST_PROGRESS',
         pagesScanned,
-        totalRows: allRows.length,
+        totalRows: countRows().length,
       });
 
       if (!autoPaginate || pagesScanned >= maxPages) break;
@@ -2999,34 +3112,36 @@
       }
 
       // Live React SPA pagination (also allows autoClickOrders on every page!)
-      const nextBtn = findLiveNextPageButton();
-      const nextUrl = !nextBtn ? findNextPageUrl(currentDoc, currentUrl) : null;
-      if (nextBtn) {
-        usingLiveDomPagination = true;
-        const prevSig = findAllOrderCards(document)
-          .map((c) => c.orderId)
-          .join(',');
-        await pause(ORDER_PAUSE_MS);
-        nextBtn.click();
-        const changed = await waitForDomOrderIdsToChange(prevSig);
-        if (!changed) break;
-        await ensureAllLazyRowsRendered();
-        currentDoc = document;
-      } else if (nextUrl && nextUrl !== currentUrl) {
-        await pause(ORDER_PAUSE_MS);
-        const res = await fetch(nextUrl, { credentials: 'include' });
-        if (!res.ok) break;
-        const html = await res.text();
-        const parsedDoc = new DOMParser().parseFromString(html, 'text/html');
-        if (findAllOrderCards(parsedDoc).length === 0) break;
-        currentDoc = parsedDoc;
-        currentUrl = nextUrl;
-      } else {
-        break;
+      if (isLiveDoc && cards.length) {
+        await backOnPage(cards.map((c) => c.orderId), pagesScanned);
+        // The page buttons are drawn last: not seen yet is not the last page.
+        if (!findNextPage() && (missing([]) || cards.some((c) => !c.card.isConnected))) await listIsDrawn(missing);
       }
+      const next = isLiveDoc ? findNextPage() : null;
+      const nextUrl = isLiveDoc ? next?.href : findNextPageUrl(currentDoc, currentUrl);
+      const hasUrl = Boolean(nextUrl) && withoutHash(nextUrl) !== withoutHash(currentUrl);
+      if (!next && !hasUrl) break;  // this was the last page
+      if (next && (await openNextPage(shown && !missing([]) ? 1 : 2))) {
+        usingLiveDomPagination = true;
+        await listIsDrawn(missing);
+        continue;
+      }
+      notOpened = pagesScanned + 1;
+      if (!hasUrl) break;
+      await pause(ORDER_PAUSE_MS);
+      const res = await fetch(nextUrl, { credentials: 'include' });
+      if (!res.ok) break;
+      const html = await res.text();
+      const parsedDoc = new DOMParser().parseFromString(html, 'text/html');
+      if (findAllOrderCards(parsedDoc).length === 0) break;
+      notOpened = 0;
+      currentDoc = parsedDoc;
+      currentUrl = nextUrl;
     }
 
-    return { rows: allRows, pagesScanned, rawRowsCount, listed: Array.from(listed), exactDays: Array.from(exactDays) };
+    return {
+      rows: countRows(), pagesScanned, rawRowsCount, listed: Array.from(listed), exactDays: Array.from(exactDays), notOpened,
+    };
   }
 
   window.__ORDER_HARVEST_LISTENER__ = (msg, _sender, sendResponse) => {

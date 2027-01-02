@@ -18,7 +18,8 @@ from core.portal import PortalError
 HEADER = "Order ID,Order Date,Ship By Date,Status,Buyer Name,Street Address,City,State,ZIP Code,Country,SKU\n"
 EXTENSION = Path(ep.__file__).parents[1] / "etsy-extension"
 DONE = "SellerPilot done: 3 new orders saved."
-READY = "SellerPilot ready: New orders of the last 2 days"
+VERSION = json.loads((EXTENSION / "manifest.json").read_text(encoding="utf-8"))["version"]
+READY = f"SellerPilot ready: New orders of the last 2 days (version {VERSION})"
 ROW = "{},27/12/2026,,{},Test Buyer,12 Main St,Springfield,IL,62704,United States,A1\n"
 
 
@@ -26,11 +27,13 @@ class Page:
     """Etsy's orders page. ``states``: what each opening shows. ``lines``: the extension's line after the press, one
     per look; the file comes when the line says done. ``tabs``: Etsy's tabs, as (kind, name). ``checks``: Etsy's human
     check after the press, one list per press: is it there, look by look. ``left``: the read under the check saves its file
-    too. ``ready``: the extension's line before the press."""
+    too. ``ready``: the extension's line before the press. ``reads``: what each opening reads, as (lines, rows). ``drawn``:
+    how many orders the list shows, look by look after New was pressed."""
 
     def __init__(self, states=("open",), lines=("SellerPilot working: looking for orders", DONE), extension=True,
                  download="etsy-orders-2026-12-23.csv", only_mouse=False, asks=False, header=HEADER, rows="", checks=(),
-                 left=False, tabs=(("link", "All"), ("link", "New 1"), ("link", "Completed")), ready=READY, after_new="open"):
+                 left=False, tabs=(("link", "All"), ("link", "New 1"), ("link", "Completed")), ready=READY, after_new="open", reads=(), drawn=(1,)):
+        self.reads, self.drawn, self.addresses, self.at_press = list(reads), list(drawn), [], []
         self.states, self.loads, self.lines, self.extension = list(states), 0, list(lines), extension
         self.download, self.only_mouse, self.asks, self.header, self.rows = download, only_mouse, asks, header, rows
         self.running, self.presses, self.closed, self.waited, self.front = False, [], False, 0, 0
@@ -44,6 +47,10 @@ class Page:
 
     def open(self, url):
         assert url.split("#")[0] == ep.ORDERS_URL
+        if self.reads:
+            lines, self.rows = self.reads.pop(0)
+            self.all_lines = [lines] if isinstance(lines, str) else list(lines)
+        self.addresses.append(url)
         self.address, self.check, self.lines = url, iter(()), list(self.all_lines)
         self.loads, self.running, self.on_new = self.loads + 1, False, False
 
@@ -57,6 +64,9 @@ class Page:
         if self.state == "human check" or next(self.check, False):
             return View(ep.ORDERS_URL, "etsy.com", (Node("text", "Verification Required"),))
         nodes = [Node("document", "Orders", ep.ORDERS_URL), Node("text", "New"), Node("link", "New")]  # a label in the menu
+        if self.on_new:
+            self.shown = self.drawn.pop(0) if len(self.drawn) > 1 else self.drawn[0]
+            nodes += [Node("link", f"#{4200000001 + i}") for i in range(self.shown)]
         nodes += [Node(kind, name) for kind, name in self.tabs] + [Node("text", "Ship to"), Node("button", "More")] * 6
         if self.extension:
             line = self.ready
@@ -74,6 +84,7 @@ class Page:
             return
         assert node.name == "SellerPilot: download open orders"
         self.presses.append(mouse)
+        self.at_press.append(self.shown if self.on_new else 0)
         self.running = self.running or mouse or not self.only_mouse
         if self.checks:
             self.check = iter(self.checks.pop(0))
@@ -172,8 +183,10 @@ def test_left_out_orders_are_told(laptop):
     assert note == "Left out 1: 3456789012 (no ZIP code)."
 
 
-def test_the_extension_before_1_5_0_still_works_and_is_told(laptop):
-    path, note = fetch(laptop, Page(ready="SellerPilot ready: open orders only", rows=ROW.format("1001", "Open")))
+@pytest.mark.parametrize("ready", ["SellerPilot ready: open orders only", "SellerPilot ready: New orders of the last 2 days",
+                                   "SellerPilot ready: New orders of the last 2 days (version 1.5.0)"])
+def test_an_older_extension_still_works_and_is_told(laptop, ready):
+    path, note = fetch(laptop, Page(ready=ready, rows=ROW.format("1001", "Open")))
     assert "1001," in path.read_text(encoding="utf-8-sig")     # the app takes only the new ones of the last days
     assert note == ep.OLD_EXTENSION and "reload arrow of OrderHarvest" in note
 
@@ -348,7 +361,7 @@ def test_extension_and_bot_use_the_same_words():
     js = (EXTENSION / "page-button.js").read_text(encoding="utf-8")
     assert ep.BUTTON.match(re.search(r"const BUTTON = '(.+)';", js)[1])
     assert "const DAYS = 2;" in js  # the web app takes the same days (ETSY_FETCH_DAYS)
-    assert f"say('ready', `New orders {ep.LAST_DAYS} " in js
+    assert "(version ${chrome.runtime.getManifest().version})`);" in js
     name = json.loads((EXTENSION / "manifest.json").read_text(encoding="utf-8"))["name"]
     assert name.startswith("OrderHarvest") and "OrderHarvest" in ep.OLD_EXTENSION
     states = set(re.findall(r"say\('(\w+)'", js))
@@ -465,12 +478,12 @@ class El {
 }
 const h = (tag, at, ...kids) => new El(tag, at, kids);
 global.NodeFilter = { SHOW_TEXT: 4 };
-const page = (ids, tabs) => {
+const page = (ids, tabs, group = 'group') => {
   const row = (id) => h('div', { class: 'row' }, h('button', {}, 'Kay'), h('a', { href: '/your/orders/sold?ref=x&order_id=' + id }, '#' + id),
     h('div', {}, 'Silver Balloons'), h('div', {}, 'SKU A1'), h('div', {}, 'Ordered Dec 27, 2026'));
   const body = h('body', {}, h('div', { class: 'app' },
     h('div', {}, h('button', {}, 'Search'), h('a', { href: '/your/orders/sold?ref=menu' }, 'Orders 1')),
-    h('div', {}, tabs, h('div', {}, h('div', { class: 'group' }, h('div', {}, 'Ordered Dec 27, 2026 1', h('button', {}, 'Select all')), ...ids.map(row))))));
+    h('div', {}, tabs, h('div', {}, h('div', { class: group }, h('div', {}, 'Ordered Dec 27, 2026 1', h('button', {}, 'Select all')), ...ids.map(row))))));
   const texts = (e) => e.kids.flatMap((k) => (k instanceof El ? texts(k) : [{ nodeValue: k, parentElement: e }]));
   return { body, querySelectorAll: (s) => body.querySelectorAll(s),
     createTreeWalker: () => { const list = texts(body); return { nextNode: () => list.shift() || null }; } };
@@ -483,12 +496,12 @@ const links = h('ul', {}, h('a', { href: '/your/orders/sold/all' }, 'All'), h('a
   h('a', { href: '/your/orders/sold/completed' }, 'Completed'));
 const buttons = h('ul', {}, h('button', {}, 'All'), h('button', {}, 'New 1'), h('button', {}, 'Completed'));
 const search = h('div', {}, h('input', { type: 'text', placeholder: 'Search' }));
-const see = (ids, tabs) => cards(page(ids, tabs)).map(({ orderId, card }) => {
+const see = (ids, tabs, group) => cards(page(ids, tabs, group)).map(({ orderId, card }) => {
   const press = trigger(card, orderId);
   return [orderId, /Silver Balloons/.test(card.textContent), /Completed|Search|Orders 1/.test(card.textContent), press.textContent];
 });
 console.log(JSON.stringify({ links: see(['4200000001'], links), buttons: see(['4200000001'], buttons), search: see(['4200000001'], search),
-  two: see(['4200000001', '4200000002'], links), none: see([], links) }));
+  two: see(['4200000001', '4200000002'], links), box: see(['4200000001', '4200000002'], links, 'order-group'), none: see([], links) }));
 """
 
 
@@ -498,7 +511,8 @@ def test_the_only_order_on_the_page_is_not_the_whole_page():
     out = json.loads(subprocess.run(["node", "-e", ONE_ORDER, str(EXTENSION)], capture_output=True, text=True, check=True).stdout)
     one = [["4200000001", True, False, "#4200000001"]]  # has its product, nothing of the menu; its own link is pressed
     assert out == {"links": one, "buttons": one, "search": one, "none": [],
-                   "two": one + [["4200000002", True, False, "#4200000002"]]}
+                   "two": one + [["4200000002", True, False, "#4200000002"]],
+                   "box": one + [["4200000002", True, False, "#4200000002"]]}  # one box for all that ship on one day
     js = (EXTENSION / "page-button.js").read_text(encoding="utf-8")
     assert "Etsy shows ${shown} new order" in js
 
@@ -549,3 +563,161 @@ def test_how_the_dates_were_found_is_not_a_note_on_the_orders_page(laptop):
 ])
 def test_a_new_order_that_was_not_read_is_told(laptop, line, note):
     assert fetch(laptop, Page(lines=[DONE + line]))[1] == note
+
+
+# ---------------------------------------------------------------- no order is missed
+
+WANTED = {"since": "2000-01-01", "known": ["4100000001"]}
+
+
+def said(text):
+    return f"SellerPilot done: {text}"
+
+
+def numbers(path):
+    return [line.split(",")[0] for line in path.read_text(encoding="utf-8-sig").splitlines()[1:]]
+
+
+def rows(*orders):
+    return "".join(ROW.format(n, "Open") for n in orders)
+
+
+def test_the_button_is_pressed_when_the_list_is_drawn(laptop):
+    """Etsy draws its list in steps: pressed after 4 seconds, only the orders that were there already were read."""
+    page = Page(tabs=(("link", "New 14"),), drawn=[0, 0, 0, 2, 2, 5, 5, 9, 14])
+    assert fetch(laptop, page)[1] == "" and page.at_press == [14]
+    slow = Page(tabs=(("link", "New 14"),), drawn=[3])      # never complete: the extension looks for itself
+    fetch(laptop, slow)
+    assert slow.at_press == [3] and ep.LIST_MOST_SECONDS * 1000 <= slow.waited < 60_000
+    many = Page(tabs=(("link", "New 240"),), drawn=[20])    # a full page
+    fetch(laptop, many)
+    assert many.waited <= 8_000
+
+
+def test_missing_orders_are_read_again_and_added(laptop, capsys):
+    page = Page(reads=[
+        (said("2 new orders saved. Left out 1: 4200000003 (no street). Etsy shows 5 new orders, but only 3 could be read."),
+         rows("4200000001", "4200000002")),
+        (said("3 new orders saved. 2 in SellerPilot already."), rows("4200000003", "4200000004", "4200000005"))])
+    path, note = fetch(laptop, page, WANTED)
+    assert numbers(path) == [f"420000000{i}" for i in range(1, 6)] and note == ""
+    assert page.addresses == [f"{ep.ORDERS_URL}#sellerpilot_2000-01-01_4100000001",
+                              f"{ep.ORDERS_URL}#sellerpilot_2000-01-01_4200000001_4200000002_4100000001"]
+    assert ep.is_orders_file(path, ep.FILE_COLUMNS) and not (path.parent / "again").exists()
+    assert "3 more order(s) found" in capsys.readouterr().out
+
+
+def test_what_is_still_missing_is_told_and_the_bot_stops_when_nothing_more_comes(laptop):
+    short = "Left out 1: 4200000003 (no street). Etsy shows 5 new orders, but only 4 could be read."
+    page = Page(reads=[(said(f"1 new order saved. {short}"), rows("4200000001"))] + [(said(f"0 new orders saved. {short}"), "")] * 5)
+    path, note = fetch(laptop, page, WANTED)
+    assert numbers(path) == ["4200000001"] and note == short and page.loads == 2
+    each = [(said(f"1 new order saved. Etsy shows 9 new orders, but only {i} could be read."), rows(f"420000000{i}"))
+            for i in range(1, 6)]
+    page = Page(reads=each)
+    path, note = fetch(laptop, page, WANTED)
+    assert len(numbers(path)) == 1 + ep.READ_AGAIN == page.loads and "only 3 could be read" in note
+
+
+@pytest.mark.parametrize("line", ["3 new orders saved.", "3 new orders saved. Left out 1: 4200000009 (no SKU).",
+                                  "3 new orders saved. Left out 1: 4200000009 (shipped, not open)."])
+def test_read_once_when_another_look_cannot_help(laptop, line):
+    page = Page(lines=[said(line)], rows=rows("4200000001"))
+    fetch(laptop, page, WANTED)
+    assert page.loads == 1
+
+
+def test_a_second_look_that_fails_or_sees_less_keeps_the_first_one(laptop):
+    first = (said("1 new order saved. Etsy shows 5 new orders, but only 4 could be read."), rows("4200000001"))
+    for page in (Page(reads=[first, (said("x"), "")], checks=[[], FOREVER]),
+                 Page(reads=[first, ("SellerPilot problem: no answer", "")]),
+                 Page(reads=[first, (said("0 new orders saved. Etsy shows 5 new orders, but only 2 could be read."), "")])):
+        path, note = fetch(laptop, page, WANTED)
+        assert numbers(path) == ["4200000001"] and page.loads == 2
+        assert note == "Etsy shows 5 new orders, but only 4 could be read."
+        assert not (path.parent / "again").exists() and page.waited < 60_000    # nobody is asked for the second look
+
+
+def test_a_list_of_which_nothing_could_be_read_is_opened_once_more(laptop):
+    nothing = "SellerPilot problem: Etsy shows 3 new orders, but none could be read. Etsy may have changed its page."
+    page = Page(reads=[(nothing, ""), (said("3 new orders saved."), rows("4200000001"))])
+    assert numbers(fetch(laptop, page, WANTED)[0]) == ["4200000001"] and page.loads == 2
+    with pytest.raises(PortalError, match="none could be read"):
+        fetch(laptop, Page(reads=[(nothing, "")] * 2), WANTED)
+
+
+def test_a_page_that_did_not_open_is_told(laptop):
+    text = "Page 2 of the list did not open, so its orders were not read."
+    assert fetch(laptop, Page(lines=[f"{DONE} {text}"]))[1] == text
+    assert "Page ${found.notOpened} of the list did not open" in (EXTENSION / "page-button.js").read_text(encoding="utf-8")
+
+
+# Etsy's list as the extension reads it: pages that are drawn order by order, the page buttons last. Time is made up.
+LIST = r"""
+const fs = require('fs');
+const content = fs.readFileSync(process.argv[1] + '/content.js', 'utf8');
+const code = content.slice(content.indexOf('  const idsOnPage ='), content.indexOf('  window.__ORDER_HARVEST_LISTENER__ = (msg'));
+const consts = content.match(/^  const (?:[A-Z_]+_MS|DETAIL_LOOKS|SAME_LOOKS) = .*$/gm).join('\n') +
+  content.match(/^  const (?:sleep|pause) = .*$/gm).join('\n');
+const read = async ({ n, per, shown = n, deaf = 0, back = false, pager = 'button' }) => {
+  const ids = Array.from({ length: n }, (_, i) => String(4200000001 + i));
+  const w = { now: 0, page: 1, since: 0, deaf, opened: [] };
+  const go = (page) => { w.page = page; w.since = w.now; };
+  const cards = (_, drawn = w.since) => ids.slice((w.page - 1) * per, w.page * per).slice(0, 2 + Math.floor((w.now - w.since) / 350))
+    .map((orderId) => ({ orderId, card: { get isConnected() { return w.since === drawn; }, scrollIntoView() {} } }));
+  const el = (name, at, page) => ({ textContent: name, disabled: false, tagName: 'BUTTON', getAttribute: (a) => at[a] ?? null,
+    closest: (s) => (/pagin/.test(s) ? {} : null), getClientRects: () => [1], click: () => { if (w.deaf-- > 0) return; go(page); } });
+  const last = Math.ceil(n / per);
+  const buttons = () => (w.now - w.since < 350 * per + 500 || last < 2 ? [] : pager === 'button'
+    ? (w.page < last ? [el('>', { 'aria-label': 'Next page' }, w.page + 1)] : [])
+    : Array.from({ length: last }, (_, i) => el(String(i + 1), i + 1 === w.page ? { 'aria-current': 'page' } : {}, i + 1)));
+  const document = { body: { scrollHeight: 100 }, querySelectorAll: (s) => (s.startsWith('[aria-current')
+    ? buttons().filter((b) => b.getAttribute('aria-current')) : buttons()) };
+  const window = { innerHeight: 800, scrollY: 0, scrollTo() {}, addEventListener() {}, removeEventListener() {},
+    location: { href: 'https://www.etsy.com/your/orders/sold/new' } };
+  const row = (orderId) => ({ orderId, orderDate: '2026-12-30', status: 'Open', itemTitle: 'Stand', sku: 'A1' });
+  const scrape = new Function('document', 'window', 'location', 'setTimeout', 'Date', 'cleanText', 'findAllOrderCards',
+    'extractOrdersFromDocument', 'enrichMissingRows', 'whyIncomplete', 'reportProgress', 'normalizeDateRange',
+    'parseOrderDateToIso', 'isOrderDateInRange', 'exactDays',
+    'let knownOrders, wholeOrders, jsonEndpointBroken, cachedJsonTemplate;' + consts + '\n' + code + ';return scrapeOrders')(
+    document, window, window.location, (f, ms) => { w.now += ms; Promise.resolve().then(f); }, { now: () => w.now },
+    (e) => e.textContent, cards, () => cards().map((c) => row(c.orderId)),
+    async (list) => {  // every order is opened; with ``back`` closing it shows the first page again
+      for (const r of list) if (!w.whole.has(r.orderId)) { w.whole.add(r.orderId); w.opened.push(r.orderId); if (back) go(1); }
+      return list;
+    }, () => '', () => {}, () => ({ from: '', to: '' }), (d) => d, () => true, new Set());
+  w.whole = new Set();
+  const got = await scrape({ autoPaginate: true, maxPages: 50, statusFilter: 'all', everyPage: true, shown });
+  return [got.listed.length, new Set(got.rows.map((r) => r.orderId)).size, w.opened.length, got.notOpened];
+};
+(async () => console.log(JSON.stringify({
+  slow: await read({ n: 14, per: 20 }), unknown: await read({ n: 14, per: 20, shown: 0 }), none: await read({ n: 0, per: 20 }),
+  pages: await read({ n: 45, per: 20 }), numbers: await read({ n: 45, per: 20, pager: 'numbers' }),
+  again: await read({ n: 30, per: 20, deaf: 1 }), stuck: await read({ n: 30, per: 20, deaf: 99 }),
+  back: await read({ n: 45, per: 10, back: true }), backUnknown: await read({ n: 25, per: 10, back: true, shown: 0 }),
+})))();
+"""
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="needs Node to run the extension's own code")
+def test_the_extension_reads_every_order_of_a_list_that_is_drawn_slowly():
+    """2027-01-02: it read as soon as one order was there, stopped when a page came slowly, and lost its place in the list."""
+    out = json.loads(subprocess.run(["node", "-e", LIST, str(EXTENSION)], capture_output=True, text=True, check=True).stdout)
+    whole = {"slow": 14, "unknown": 14, "none": 0, "pages": 45, "numbers": 45, "again": 30, "back": 45, "backUnknown": 25}
+    # [orders on the pages, orders in the file, orders opened, the page that did not open]
+    assert out == {**{name: [n, n, n, 0] for name, n in whole.items()}, "stuck": [20, 20, 20, 2]}
+
+
+TRACKING = r"""
+const fs = require('fs');
+const content = fs.readFileSync(process.argv[1] + '/content.js', 'utf8');
+const part = (n) => { const a = content.indexOf('  function ' + n + '('); return content.slice(a, content.indexOf('\n  }\n', a) + 4); };
+const real = new Function(part('realTracking') + ';return realTracking')();
+console.log(JSON.stringify(['9400111899223197428490', '1Z999AA10123456784', 'LX123456789CN', 'information', 'Steel Stand 42', '', null].map(real)));
+"""
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="needs Node to run the extension's own code")
+def test_an_open_order_is_not_called_shipped_for_the_word_tracking():
+    out = subprocess.run(["node", "-e", TRACKING, str(EXTENSION)], capture_output=True, text=True, check=True).stdout
+    assert json.loads(out) == ["9400111899223197428490", "1Z999AA10123456784", "LX123456789CN", "", "", "", ""]

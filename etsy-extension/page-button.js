@@ -47,8 +47,8 @@
   // The number on Etsy's "New" tab, so that an order that could not be read is never missed without a word.
   function newOrders() {
     for (const el of document.querySelectorAll('a, button, [role="tab"]')) {
-      const found = /^New\s*\(?(\d{1,4})\)?$/i.exec(el.textContent.replace(/\s+/g, ' ').trim());
-      if (found) return Number(found[1]);
+      const found = /^New[\s,:]*\(?(\d[\d,]*)\)?(?:\s+orders?)?$/i.exec(el.textContent.replace(/\s+/g, ' ').trim());
+      if (found) return Number(found[1].replace(/,/g, ''));
     }
     return 0;
   }
@@ -85,14 +85,15 @@
       const harvest = window.__ORDER_HARVEST__;
       const defaults = window.ORDER_HARVEST_DEFAULTS;
       for (let i = 0; i < 40 && !harvest.countOrders(); i++) await wait(500);  // the list builds itself after loading
-      const shown = newOrders();
+      const before = newOrders();
       const bot = asked();
       const since = bot ? bot.since : newYorkDay(-DAYS);
       const known = new Set(bot ? bot.known : []);
       const found = await harvest.scrapeOrders({
         autoPaginate: true, autoClickOrders: true, maxPages: defaults.maxPages || 10, statusFilter: 'all',
-        dateFrom: since, known: [...known], everyPage: true,
+        dateFrom: since, known: [...known], everyPage: true, shown: before,
       });
+      const shown = newOrders() || before;  // as it is now: an order can come in or be completed meanwhile
       const { rows, orders, leftOut } = completeOrders(found.rows.filter((row) => row.status === 'Open'));
       for (const [id, status] of new Map(found.rows.map((row) => [row.orderId, row.status]))) {
         if (status !== 'Open') leftOut.push(`${id} (${status.toLowerCase()}, not open)`);
@@ -115,6 +116,7 @@
         (read > missing.length ? ` ${read - missing.length} in SellerPilot already.` : '') +
         (leftOut.length ? ` Left out ${leftOut.length}: ${leftOut.join(', ')}.` : '') +
         (older.length ? ` Placed before ${since} and not saved: ${older.length} (${names}).` : '') +
+        (found.notOpened && !(shown && read >= shown) ? ` Page ${found.notOpened} of the list did not open, so its orders were not read.` : '') +
         (shown > read ? ` Etsy shows ${shown} new orders, but only ${read} could be read.` : ''));
     } catch (err) {
       say('problem', err?.message || String(err));
@@ -124,7 +126,7 @@
   }
 
   button.addEventListener('click', run);
-  say('ready', `New orders of the last ${DAYS} days`);
+  say('ready', `New orders of the last ${DAYS} days (version ${chrome.runtime.getManifest().version})`);
   // Etsy rebuilds its page while you use it: put the button back when it is gone.
   const show = () => {
     if (!box.isConnected && document.body) document.body.append(box);

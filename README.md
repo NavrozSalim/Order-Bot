@@ -287,8 +287,14 @@ laptop awake and unlocked) and **<account> Reverb sign-in** (opens Reverb in tha
   before, only the last 2 days). The app sends a first day and the numbers of its orders with the job; the bot puts them at
   the end of the page's address (`#sellerpilot_2000-01-01_4200000001`), and the extension does not open the orders that the
   app has (`fetch-options.js`). The Completed tab is not read. When a person presses the extension's button, it still takes
-  the last 2 days only. An extension before 1.5.0 opens every New order, also the ones the app has, and the Orders page
-  asks for the reload arrow. When the New tab is not found, the tab that Etsy opened is read and the Orders page says so.
+  the last 2 days only. An extension before 1.5.0 opens every New order, also the ones the app has. When the New tab is not
+  found, the tab that Etsy opened is read and the Orders page says so.
+- **No Etsy order is missed:** the bot presses the extension's button when the list is drawn and has the number of orders that
+  the New tab says. When the extension says that orders are missing ("Etsy shows 14 new orders, but only 12 could be read", or
+  one without its address), the bot reads the list again for only those, twice at most, and puts them in the same file. What
+  is missing after that is named on the Orders page. An order without a SKU is not looked for again. The bot window shows
+  "orders are missing, so the list is read again for those". Needs extension 1.5.3 for the slow pages; with an older one in
+  Chrome the Orders page asks for the reload arrow.
 - **Order date:** the file's Order Date is the day the order was placed, in New York. The extension takes it from the order
   time in Etsy's data when the page has it, else from the day that Etsy's page shows. The bot window says how many of each
   ("Order dates: 3 from Etsy's order time, 0 as the page shows them"). A day that the page shows can follow the clock of the
