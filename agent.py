@@ -37,6 +37,7 @@ EXIT_UPDATE = 75              # start.bat gets the new version and starts the bo
 EXIT_ALREADY_RUNNING = 76     # start.bat closes
 ONE_BOT_PORT = 47613          # held while a fetch laptop's bot runs, so a second window does not start another
 BUY_BOT_PORT = 47614          # the same for a one-click buying laptop (agent.json "buy_laptop")
+BROWSER_FILE = "work/opened-browser.json"   # buying laptop: the browser windows the bot has to close after its work
 BUSY_FILE = "work/busy.txt"    # one-click laptop: there while a job runs, so setup and sign-in do not come in between
 LOG_DAYS = 14  # logs/agent-<date>.log: everything this window showed, kept two weeks
 EXIT_MEANING = {
@@ -531,7 +532,8 @@ class Agent:
                 # Unbuffered: each step reaches the file (and this window) as it happens.
                 proc = self.popen(cmd, cwd=str(self.root), stdout=so, stderr=subprocess.STDOUT,
                                   env={**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONUNBUFFERED": "1",
-                                       "ORDERBOT_ATTENTION_FILE": str(attention_file)})
+                                       "ORDERBOT_ATTENTION_FILE": str(attention_file),
+                                       "ORDERBOT_BROWSER_FILE": str(self.root / BROWSER_FILE)})
                 last = last_cancel = 0.0
                 said = ""
                 pos = 0
@@ -611,6 +613,17 @@ class Agent:
         finally:
             self.mark_busy(False)
 
+    def close_browsers(self):
+        """Nothing waits any more: close the Chrome or Edge that the bot opened for its orders."""
+        if not (self.root / BROWSER_FILE).exists():
+            return
+        from core.normal_browser import close_opened
+        try:
+            close_opened(self.root / BROWSER_FILE, self.say)
+        except Exception as e:
+            (self.root / BROWSER_FILE).unlink(missing_ok=True)
+            self.say(f"the browser could not be closed ({type(e).__name__}: {e}). Close it on the laptop.")
+
     def mark_busy(self, busy):
         if not (self.cfg.get("buy_laptop") or self.cfg.get("fetch_only")):
             return
@@ -650,6 +663,7 @@ class Agent:
             seat.neighbours = [s for s in seats if s is not seat]
         self.prune_logs()
         self.mark_busy(False)  # left behind when the laptop was switched off during a job
+        (self.root / BROWSER_FILE).unlink(missing_ok=True)  # the same; these windows are gone, their numbers can be others now
         if self.cfg.get("fetch_only"):  # connected right before a fetch: Chrome may be open now
             for seat in seats:
                 if seat.vpn.account:
@@ -676,6 +690,7 @@ class Agent:
         failing, held = [], False
         while True:
             if self.update_due():   # before the next order is taken, so waiting orders get the newest bot too
+                self.close_browsers()
                 self.say("A newer version of the bot is ready: restarting with it.")
                 return EXIT_UPDATE
             if self.cfg.get("fetch_only") and on_hold(self.root):
@@ -695,6 +710,7 @@ class Agent:
                     self.say("waiting for the next job...")
                     break
             else:
+                self.close_browsers()
                 self.sleep(self.cfg["poll_seconds"])
 
 

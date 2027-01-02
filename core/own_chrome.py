@@ -1,10 +1,11 @@
 """The laptop's normal Chrome, worked through Windows instead of a Chrome of the bot's own.
 
 The bot opens a new window of the normal Chrome in the chosen profile, so the accounts signed in there are signed in
-for the bot too. Nothing is copied and no Chrome is closed. It reads the page and presses its buttons by their names
-through Windows UI Automation, the interface screen readers use, so the size of the screen and where the window is do
-not matter. The mouse is used only for a button that cannot be pressed that way, and only when the bot's own window is
-the one under it.
+for the bot too. Nothing is copied. When the work is done the bot closes its window; a Chrome that it started itself
+is closed whole, with the old windows that came back at the start. A window that a person had open stays. It reads the
+page and presses its buttons by their names through Windows UI Automation, the interface screen readers use, so the
+size of the screen and where the window is do not matter. The mouse is used only for a button that cannot be pressed
+that way, and only when the bot's own window is the one under it.
 
 Why not a copy of the profile: since Chrome 136 a separate Chrome folder cannot read the sign-ins of the normal one
 (https://developer.chrome.com/blog/remote-debugging-port), so a copy opens signed out.
@@ -27,6 +28,8 @@ from .browser import Account, _chrome_exe
 from .portal import PortalError
 
 OPEN_SECONDS = 60       # Chrome starts, opens its window and the page answers
+COME_BACK_SECONDS = 2   # Chrome started: the windows of the last time come back (its "Continue where you left off")
+CLOSE_SECONDS = 15      # a window is gone after its X was clicked; a page that asks "Leave site?" keeps it open
 CLOSED = "The Chrome window the bot opened was closed. Click Fetch again."
 
 # UI Automation numbers (UIAutomationClient.h)
@@ -382,6 +385,19 @@ class Desktop:
                 return
         self.user.PostMessageW(hwnd, 0x0010, 0, 0)  # WM_CLOSE, as the X of the window
 
+    def shut(self, windows, sleep=time.sleep):
+        """Close these windows with everything in them, as their X does, so Chrome saves its sign-ins as always. Returns the
+        ones that stay open."""
+        left = [w for w in windows if self.alive(w)]
+        for hwnd in left:
+            self.user.PostMessageW(hwnd, 0x0010, 0, 0)
+        for _ in range(CLOSE_SECONDS):
+            left = [w for w in left if self.alive(w)]
+            if not left:
+                break
+            sleep(1)
+        return left
+
 
 def chrome_folder():
     return Path(os.environ.get("LOCALAPPDATA", "")) / "Google" / "Chrome" / "User Data"
@@ -412,6 +428,7 @@ class OwnChrome:
                                               chrome_path=chrome_path))
         self.desktop = desktop or Desktop()
         self.hwnd, self.only_ours = None, True
+        self.bot_started, self.came = None, []      # whether the bot started this Chrome, and the windows that came with it
         versions = [p.name for p in Path(self.exe).parent.glob("*.*.*.*") if re.match(r"\d+(\.\d+){3}$", p.name)]
         self.version = max(versions, key=lambda v: [int(n) for n in v.split(".")], default="?")
 
@@ -420,7 +437,8 @@ class OwnChrome:
         if self.desktop.locked():
             raise PortalError("The laptop's screen is locked. Unlock it, then click Fetch again.")
         earlier, before = self.hwnd, set(self.desktop.windows())
-        if earlier is None:
+        if self.bot_started is None:
+            self.bot_started = not before
             print(f"[chrome] version {self.version}, profile {self.profile}, "
                   f"{'was already open' if before else 'started by the bot'}", flush=True)
         # The accessibility switch only counts when this starts Chrome; a Chrome that is open is asked (Desktop.wake).
@@ -434,17 +452,26 @@ class OwnChrome:
                 if hwnd in before:
                     continue
                 seen = True
+                self._came(hwnd)
                 shown = self.desktop.view(hwnd).url
                 host = urlsplit(shown if "://" in shown else f"https://{shown}").hostname or ""
                 if host == site or host.endswith("." + site):
                     if earlier is not None:
                         self.desktop.close(earlier, self.only_ours)
                     self.hwnd, self.only_ours = hwnd, bool(before)
+                    if self.bot_started and earlier is None:
+                        self.sleep(COME_BACK_SECONDS)
+                        for late in self.desktop.windows():
+                            self._came(late)
                     return
         if seen:
             raise PortalError("Chrome opened, but the bot cannot read its page. Close all Chrome windows on the laptop "
                               "once, then click Fetch again.")
         raise PortalError("Chrome did not open a window on the laptop. Open Chrome there once, then click Fetch again.")
+
+    def _came(self, hwnd):
+        if self.bot_started and hwnd not in self.came:
+            self.came.append(hwnd)
 
     def look(self):
         if self.hwnd is None or not self.desktop.alive(self.hwnd):
@@ -475,9 +502,16 @@ class OwnChrome:
             raise PortalError(CLOSED)
 
     def close(self):
-        if self.hwnd is not None and self.desktop.alive(self.hwnd):
+        """The work is done. A Chrome that the bot started is closed whole; else only the bot's own page."""
+        if self.bot_started and self.came:
+            # The bot's window first: Chrome brings back the window that was closed last, which is then a person's.
+            left = self.desktop.shut(sorted(self.came, key=lambda w: w != self.hwnd), self.sleep)
+            print("[chrome] a Chrome window did not close, it may be asking something. Close it on the laptop."
+                  if left else "[chrome] closed", flush=True)
+        elif self.hwnd is not None and self.desktop.alive(self.hwnd):
             self.desktop.close(self.hwnd, self.only_ours)
-        self.hwnd = None
+            print("[chrome] the bot's page is closed. Chrome was open before this work, so its other windows stay.", flush=True)
+        self.hwnd, self.bot_started, self.came = None, None, []
 
     # ---- downloads --------------------------------------------------------------------------------------
 

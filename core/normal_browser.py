@@ -10,6 +10,9 @@ The extension lets the bot in with the key it shows to the person. agent.json ke
     "browser_keys": {"msedge/Profile 2": "..."}
 An account without a choice, or with a blank "browser", uses the bot's own Chrome (browser.py). "none": the person said
 that this account is not signed in anywhere yet, so nothing is opened or bought with it.
+
+When the browser was not open, the bot opens it, notes its windows, and closes them when no order waits any more
+(close_opened). A browser that a person had open stays open.
 """
 import json
 import os
@@ -27,6 +30,7 @@ CLIENT_NAME = "SellerPilot order bot"
 NONE = "none"
 CONNECT_SECONDS = 90
 START_SECONDS = 8       # the browser was closed: time to open before it is asked for a tab
+NOTE = "ORDERBOT_BROWSER_FILE"  # the laptop's bot says here where to note the windows it has to close after its work
 AGAIN = "Double-click 'US order bot settings' on the desktop and choose the profile again."
 
 # Playwright's name of the browser: (what a person calls it, program, folder)
@@ -92,6 +96,41 @@ def is_open(browser, run=subprocess.run):
         return False
 
 
+def windows_of(browser):
+    """The open windows of this browser, or None when Windows does not tell."""
+    from .own_chrome import Desktop
+    try:
+        return Desktop().windows(BROWSERS[browser][1])
+    except Exception:
+        return None
+
+
+def opened(path):
+    """{browser: its windows} that the bot opened for its work and has not closed yet."""
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+        return {browser: list(windows) for browser, windows in data.items() if browser in BROWSERS}
+    except Exception:
+        return {}
+
+
+def close_opened(path, say, desktop=None, sleep=time.sleep):
+    """No order waits any more: close the browsers the bot opened, as the X of their windows does."""
+    found = opened(path)
+    if not found:
+        return
+    from .own_chrome import Desktop
+    desktop = desktop or Desktop()
+    for browser, windows in found.items():
+        label, exe, _ = BROWSERS[browser]
+        there = desktop.windows(exe)
+        if desktop.shut([w for w in windows if w in there], sleep):
+            say(f"{label} did not close, it may be asking something. Close it on the laptop.")
+        else:
+            say(f"{label} is closed.")
+    Path(path).unlink(missing_ok=True)
+
+
 def open_browser(own, popen=subprocess.Popen, env=os.environ):
     """Start the browser through Windows' "start", so it does not belong to the bot: stopping an order never closes it."""
     popen(["cmd", "/c", "start", "", program(own["browser"], env), f"--profile-directory={own['profile']}", "about:blank"],
@@ -99,8 +138,8 @@ def open_browser(own, popen=subprocess.Popen, env=os.environ):
           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
 
-def connect(pw, own, say=lambda text: print(text, flush=True), popen=subprocess.Popen, sleep=time.sleep, running=is_open,
-            env=os.environ):
+def connect(pw, own, say=lambda text: print(text, flush=True), popen=None, sleep=time.sleep, running=is_open,
+            env=os.environ, windows=None):
     """The browser with only the bot's tabs. They close when the bot lets go; the person's tabs stay as they are."""
     if own["browser"] == NONE:
         raise BrowserStartError(f"the purchase account {own['account']} is not signed in on this laptop yet. Double-click "
@@ -118,9 +157,23 @@ def connect(pw, own, say=lambda text: print(text, flush=True), popen=subprocess.
     if not key:
         raise BrowserStartError(f"the key of the Playwright Extension in {where} is not saved. {AGAIN}")
     say(f"      connecting to {where}")
-    if not running(browser):
-        open_browser(own, popen, env)
+    windows = windows or windows_of
+    path, before = env.get(NOTE), windows(browser)
+    known = opened(path) if path else {}
+    # No window, or only windows the bot opened for the order before: nobody else uses this browser now.
+    only_bot = before is not None and all(w in known.get(browser, []) for w in before)
+    if path and not only_bot and before:
+        say(f"      {label} was open already: the bot closes only what it opens itself")
+
+    def note():
+        if path and only_bot:
+            Path(path).parent.mkdir(parents=True, exist_ok=True)
+            Path(path).write_text(json.dumps({**known, browser: windows(browser) or []}), encoding="utf-8")
+    # A browser without a window can still run in the background; it is opened as one that is closed.
+    if not (running(browser) if before is None else before):
+        open_browser(own, popen or subprocess.Popen, env)
         sleep(START_SECONDS)
+        note()
     try:
         return pw.chromium.connect_over_cdp(
             f"extension://{browser}/{own['profile'].replace(' ', '%20')}", timeout=CONNECT_SECONDS * 1000,
@@ -131,5 +184,7 @@ def connect(pw, own, say=lambda text: print(text, flush=True), popen=subprocess.
     except Exception as e:
         why = f"{where} did not answer within {CONNECT_SECONDS} seconds" if type(e).__name__ == "TimeoutError" else \
             f"the bot could not connect to {where} ({type(e).__name__}: {short_error(e).replace(key, '(key)')})"
-        raise BrowserStartError(f"{why}. When the page that opened there says 'Invalid token', the key of the extension "
-                                f"has changed. {AGAIN}") from None
+        raise BrowserStartError(f"{why}. If the page that opens there says 'Invalid token', the key of the extension has "
+                                f"changed. {AGAIN}") from None
+    finally:
+        note()

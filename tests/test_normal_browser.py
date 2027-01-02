@@ -2,11 +2,13 @@
 import json
 import re
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 import buyer_setup as bs
 import core.browser as cb
+from agent import BROWSER_FILE
 from core import normal_browser as nb
 from core.errors import BrowserStartError
 from tests.test_agent import Resp
@@ -57,10 +59,19 @@ class Playwright:
         self.stopped += 1
 
 
+@pytest.fixture(autouse=True)
+def no_real_browser(monkeypatch):
+    """Nothing is started on the PC that runs the tests, and its own windows are not looked at."""
+    started = lambda *a, **k: pytest.fail("a real program was started")  # noqa: E731
+    monkeypatch.setattr(nb, "subprocess", SimpleNamespace(Popen=started, DEVNULL=-3, CREATE_NO_WINDOW=0))
+    monkeypatch.setattr(nb, "windows_of", lambda browser: pytest.fail("the real windows were looked at"))
+
+
 def connect(tmp_path, env, pw=None, open_now=True):
     pw, started, said = pw or Playwright(), [], []
     own = nb.choice("US Amazon", tmp_path)
-    nb.connect(pw, own, said.append, lambda cmd, **k: started.append(cmd), lambda s: None, lambda b: open_now, env)
+    nb.connect(pw, own, said.append, lambda cmd, **k: started.append(cmd), lambda s: None, lambda b: open_now, env,
+               windows=lambda b: [5] if open_now else [])
     return pw, started, said
 
 
@@ -280,7 +291,8 @@ def test_two_groups_of_stores_on_one_laptop_each_use_their_own_browser(tmp_path)
     key(tmp_path, EDGE, "e" * 43)
     pw = Playwright()
     for account in ("AMH Amazon", "SSL Amazon", "AMH Amazon"):
-        nb.connect(pw, nb.choice(account, tmp_path), lambda text: None, running=lambda b: True, env=env)
+        nb.connect(pw, nb.choice(account, tmp_path), lambda text: None, running=lambda b: True, env=env,
+                   windows=lambda b: [5])
     assert [(url, how["headers"]["x-playwright-extension-token"][0]) for url, how in pw.asked] == [
         ("extension://chrome/Default", "c"), ("extension://msedge/Profile%202", "e"), ("extension://chrome/Default", "c")]
 
@@ -349,6 +361,139 @@ def test_running_is_only_the_normal_browser():
     assert nb.is_open("msedge", run)
     assert "msedge.exe" in asked[0] and "--user-data-dir" in asked[0] and "--type=" in asked[0]
     assert not nb.is_open("chrome", lambda *a, **k: 1 / 0)
+
+
+# ---------------------------------------------------------------- closed again after the work
+
+class Laptop:
+    """The windows of Chrome and Edge. ``browser`` is the one an order works in."""
+
+    def __init__(self, tmp_path, env):
+        self.env, self.root = {**env, nb.NOTE: str(tmp_path / BROWSER_FILE)}, tmp_path
+        self.shown, self.asks, self.said, self.opened = {"chrome": [], "msedge": []}, None, [], 0
+
+    def order(self, account="US Amazon", fails=None, person=()):
+        own = nb.choice(account, self.root)
+        browser = own["browser"]
+
+        def popen(cmd, **k):
+            self.opened += 1
+            self.shown[browser] += [100 * self.opened, 100 * self.opened + 1]     # about:blank, and one that came back
+        try:
+            nb.connect(Playwright(fails), own, self.said.append, popen, lambda s: None, lambda b: pytest.fail("not asked"),
+                       self.env, lambda b: list(self.shown[b]))
+        finally:
+            self.shown[browser] += person       # windows a person opens while the order is bought
+
+    # the part of the desktop that close_opened uses
+    def windows(self, program):
+        return list(self.shown[program[:-4]])
+
+    def shut(self, windows, sleep):
+        for browser in self.shown:
+            self.shown[browser] = [w for w in self.shown[browser] if w not in windows or w == self.asks]
+        return [w for w in windows if w == self.asks]
+
+    def close(self):
+        nb.close_opened(self.root / BROWSER_FILE, self.said.append, self, lambda s: None)
+        assert not (self.root / BROWSER_FILE).exists()
+
+
+def test_the_browser_the_bot_opened_is_closed_when_no_order_waits(tmp_path):
+    pc = Laptop(tmp_path, laptop(tmp_path, **chosen()))
+    pc.close()
+    assert pc.said == []                # nothing was opened
+    pc.order()
+    pc.order()                          # the next order works in the same browser
+    assert pc.opened == 1 and pc.shown["msedge"] == [100, 101]
+    pc.close()
+    assert pc.shown["msedge"] == [] and pc.said[-1] == "Edge is closed."
+    pc.order()
+    assert pc.opened == 2               # and later it is opened again
+
+
+def test_a_browser_a_person_has_open_stays(tmp_path):
+    pc = Laptop(tmp_path, laptop(tmp_path, **chosen()))
+    pc.shown["msedge"] = [7]
+    pc.order()
+    assert pc.opened == 0 and "Edge was open already" in pc.said[-1]
+    pc.close()
+    assert pc.shown["msedge"] == [7]
+
+
+def test_a_persons_window_that_came_during_an_order_stays(tmp_path):
+    pc = Laptop(tmp_path, laptop(tmp_path, **chosen()))
+    pc.order(person=[7])
+    pc.order()
+    pc.close()
+    assert pc.shown["msedge"] == [7]
+
+
+def test_both_browsers_are_closed(tmp_path):
+    env = laptop(tmp_path)
+    add_chrome(tmp_path, env)
+    places(tmp_path, env, Shops(needs(AMH="Amazon US", SSL="Amazon US")), {"AMH": CHROME, "SSL": EDGE})
+    key(tmp_path, CHROME, "c" * 43)
+    key(tmp_path, EDGE, "e" * 43)
+    pc = Laptop(tmp_path, env)
+    pc.order("AMH Amazon")
+    pc.order("SSL Amazon")
+    assert pc.shown == {"chrome": [100, 101], "msedge": [200, 201]}
+    pc.close()
+    assert pc.shown == {"chrome": [], "msedge": []} and pc.said[-2:] == ["Chrome is closed.", "Edge is closed."]
+
+
+def test_a_browser_that_did_not_let_the_bot_in_or_asks_something(tmp_path):
+    pc = Laptop(tmp_path, laptop(tmp_path, **chosen()))
+    with pytest.raises(BrowserStartError):
+        pc.order(fails=RuntimeError("x"))
+    pc.close()
+    assert pc.shown["msedge"] == []
+    pc.order()
+    pc.asks = 200
+    pc.close()
+    assert pc.shown["msedge"] == [200] and "Edge did not close" in pc.said[-1]
+
+
+def test_the_laptops_bot_closes_it_after_the_last_waiting_order(tmp_path, monkeypatch):
+    """Two orders wait. Also before a restart for a new version, and a note from before a power cut is not used."""
+    from agent import Agent
+    note, done = tmp_path / BROWSER_FILE, []
+    note.parent.mkdir()
+    note.write_text('{"msedge": [1]}')
+    monkeypatch.setattr(nb, "close_opened", lambda path, say: (done.append("closed"), path.unlink()))
+    agent = Agent({"server": "https://app", "token": "t", "poll_seconds": 1, "progress_seconds": 1, "buy_laptop": True},
+                  sleep=lambda s: done.append("sleeps"), root=tmp_path, popen=None)
+    waiting = ["order 1", "order 2", None, "order 3"]
+    monkeypatch.setattr(agent, "ask", lambda seat, failing: waiting.pop(0))
+    monkeypatch.setattr(agent, "update_due", lambda: not waiting)
+    monkeypatch.setattr(agent, "run_one", lambda job: (done.append(job), note.write_text('{"msedge": [5]}')))
+    assert agent.loop() == 75
+    assert done == ["order 1", "order 2", "closed", "sleeps", "order 3", "closed"]
+
+
+def test_setup_closes_what_it_opened_unless_the_page_says_why_it_failed(tmp_path, monkeypatch):
+    laptop(tmp_path, **chosen())
+    closed, fails = [], []
+    monkeypatch.setattr(nb, "close_opened", lambda path, say: closed.append(path))
+
+    class Session:
+        def __init__(self, account):
+            assert nb.os.environ[nb.NOTE] == str(tmp_path / BROWSER_FILE)
+
+        def __enter__(self):
+            if fails:
+                raise BrowserStartError("x")
+            return self
+
+        def __exit__(self, *exc):
+            pass
+    monkeypatch.setattr(bs, "sign_in_shop", lambda *a: True)
+    assert bs.sign_in(tmp_path, App(), Session, lambda text: None, 1, only="US Amazon") == 0
+    assert closed == [tmp_path / BROWSER_FILE] and nb.NOTE not in nb.os.environ
+    fails.append(1)
+    assert bs.sign_in(tmp_path, App(), Session, lambda text: None, 1, only="US Amazon") == bs.NOT_CONNECTED
+    assert len(closed) == 1 and nb.NOTE not in nb.os.environ
 
 
 # ---------------------------------------------------------------- sign-in

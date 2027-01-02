@@ -303,7 +303,9 @@ laptop awake and unlocked) and **<account> Reverb sign-in** (opens Reverb in tha
   time in Etsy's data when the page has it, else from the day that Etsy's page shows. The bot window says how many of each
   ("Order dates: 3 from Etsy's order time, 0 as the page shows them"). A day that the page shows can follow the clock of the
   laptop; that is not confirmed. The bot never changes the clock.
-- **Which Chrome:** the laptop's normal Chrome, in a new window that the bot closes again (`core/own_chrome.py`). It
+- **Which Chrome:** the laptop's normal Chrome, in a new window that the bot closes again (`core/own_chrome.py`). When
+  Chrome was closed before, the bot closes it whole after the fetch or upload, also the old windows that Chrome brought
+  back at its start. When a person had Chrome open, only the bot's page is closed. It
   presses the page's buttons by name through Windows UI Automation. A copy of the profile does not work: since Chrome
   136 a separate Chrome folder cannot read the normal one's sign-ins. Chrome's setting "Ask where to save each file"
   must be off.
@@ -369,7 +371,10 @@ up by hand (`run_agent.bat`) work as before.
 - **A purchase account in a normal Chrome or Edge profile** (`core/normal_browser.py`): the bot opens its own tab in that
   profile through the [Playwright Extension](https://playwright.dev/python/docs/api/class-browsertype#browser-type-connect-over-cdp)
   (`extension://msedge/Profile 2`, needs Playwright 1.66.1, which setup installs only for this) and closes it after the
-  order. It copies no cookies and leaves the other tabs alone. The browser shows a bar that it is being controlled; Cancel
+  order. When the browser was closed before, the bot opens it and closes it again when no order waits any more, also after
+  Stop (`close_opened`, the windows are noted in `work/opened-browser.json`); a browser that a person had open stays open.
+  The shops must keep the sign-in when the browser is closed: tick "Keep me signed in" / "Stay signed in", or set the
+  browser to "Continue where you left off" at its start. It copies no cookies and leaves the other tabs alone. The browser shows a bar that it is being controlled; Cancel
   there stops the order. The key gives access to everything that is signed in in that profile, so use a profile that is
   only for buying. It is only in `agent.json` on the laptop (`browser_keys`; the choice is in `account_browsers`, by the
   account's name in the app). "Rotate token" on the extension's page makes it invalid. When the profile, the extension

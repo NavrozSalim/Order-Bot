@@ -17,6 +17,7 @@ class Windows:
 
     def __init__(self, shown=None, locked=False):
         self.shown, self.is_locked, self.closed = dict(shown or {}), locked, []
+        self.asks = None    # a window that asks "Leave site?" and stays
 
     def locked(self):
         return self.is_locked
@@ -33,6 +34,13 @@ class Windows:
     def close(self, hwnd, only_ours):
         self.closed.append((hwnd, only_ours))
         self.shown.pop(hwnd)
+
+    def shut(self, windows, sleep):
+        self.closed += [(hwnd, "whole") for hwnd in windows if hwnd in self.shown]
+        for hwnd in windows:
+            if hwnd != self.asks:
+                self.shown.pop(hwnd, None)
+        return [hwnd for hwnd in windows if hwnd in self.shown]
 
 
 @pytest.fixture
@@ -67,13 +75,46 @@ def test_opens_a_new_window_in_the_chosen_profile(user_data):
     assert set(desktop.shown) == {1, 2}
 
 
-def test_chrome_that_was_closed_may_bring_back_old_windows(user_data):
+def test_a_chrome_the_bot_started_is_closed_whole(user_data, capsys):
+    """Also the old windows that Chrome brings back, one of them late. The bot's own goes first."""
     desktop = Windows()
     c = chrome(user_data, desktop, extra={7: "https://docs.example/notreverb.com"})
+    c.sleep = lambda s: desktop.shown.update({8: "https://mail.example"}) if c.hwnd == 101 and 8 not in desktop.shown else None
     c.open(URL)
     assert c.hwnd == 101
     c.close()
-    assert desktop.closed == [(101, False)]  # other tabs may be in it: looked at before it is closed
+    assert desktop.closed == [(101, "whole"), (7, "whole"), (8, "whole")] and not desktop.shown
+    assert "[chrome] closed" in capsys.readouterr().out
+
+
+def test_a_window_a_person_opens_meanwhile_stays(user_data):
+    desktop = Windows()
+    c = chrome(user_data, desktop)
+    c.open(URL)
+    desktop.shown[50] = "https://mail.example"
+    c.open(URL)         # the page is opened again: the window before it goes, this Chrome is still the bot's
+    c.close()
+    assert list(desktop.shown) == [50] and desktop.closed == [(101, False), (102, "whole")]
+
+
+def test_the_next_fetch_looks_again_whose_chrome_it_is(user_data):
+    desktop = Windows()
+    c = chrome(user_data, desktop)
+    c.open(URL)
+    c.close()
+    desktop.shown[1] = "https://mail.example"   # now a person has Chrome open
+    c.open(URL)
+    c.close()
+    assert list(desktop.shown) == [1] and desktop.closed == [(101, "whole"), (102, True)]
+
+
+def test_a_window_that_asks_something_is_told(user_data, capsys):
+    desktop = Windows()
+    c = chrome(user_data, desktop)
+    c.open(URL)
+    desktop.asks = 101
+    c.close()
+    assert "did not close" in capsys.readouterr().out
 
 
 def test_locked_screen_no_window_and_unreadable_page(user_data):
@@ -83,8 +124,12 @@ def test_locked_screen_no_window_and_unreadable_page(user_data):
     assert c.started == []
     with pytest.raises(PortalError, match="did not open a window"):
         chrome(user_data, Windows(), address=None).open(URL)
+    desktop = Windows()
+    c = chrome(user_data, desktop, address="")
     with pytest.raises(PortalError, match="cannot read its page"):
-        chrome(user_data, Windows(), address="").open(URL)
+        c.open(URL)
+    c.close()
+    assert not desktop.shown    # the bot started it: it does not stay behind, and the next try starts a new one
 
 
 def test_window_closed_by_the_person(user_data):
@@ -352,6 +397,16 @@ def test_window_is_closed_by_its_own_x(small_window):
     assert sent == []  # its tabs cannot be read: left open rather than closing someone's tabs
     desktop.close(small_window["top"], only_ours=True)
     assert sent == [(small_window["top"], 0x0010, 0, 0)]
+
+
+def test_windows_are_shut_and_waited_for(small_window):
+    desktop, sent, slept = Desktop(), [], []
+    top = small_window["top"]
+    desktop.user.PostMessageW = lambda *a: sent.append(a)
+    assert desktop.shut([top, 0], slept.append) == [top]        # 0: a window that is gone already
+    assert sent == [(top, 0x0010, 0, 0)] and len(slept) == 15   # it did not go: waited, then told
+    desktop.alive = lambda hwnd: len(slept) < 17
+    assert desktop.shut([top], slept.append) == [] and len(slept) == 17
 
 
 def test_chrome_is_asked_the_way_a_screen_reader_asks(small_window):

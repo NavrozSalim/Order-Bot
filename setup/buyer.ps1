@@ -408,7 +408,9 @@ try {
     if ($result -eq 0) {
         $care = if (@($info.accounts | Where-Object { $_.profile }).Count) {
             "The bot opens its own tab in the profiles you chose. The browser shows a bar at the top that it is being controlled: " +
-            "do not click Cancel there, and do not cover or close that window while an order is in work.`n`n"
+            "do not click Cancel there, and do not cover or close that window while an order is in work.`n`n" +
+            "Close your Chrome and Edge windows now. The bot opens the browser for the orders and closes it after the last one; " +
+            "a browser that you opened yourself stays open.`n`n"
         }
         [void](Show-Message ("This laptop is ready to buy US orders.`n`n$care" +
             "The bot starts by itself with Windows. Keep its window open, and do not let the laptop sleep or lock.`n`n" +

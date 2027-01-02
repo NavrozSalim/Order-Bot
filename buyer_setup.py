@@ -21,7 +21,7 @@ from pathlib import Path
 
 import requests
 
-from agent import laptop_profile
+from agent import BROWSER_FILE, laptop_profile
 from core import normal_browser
 from core.browser import ROOT, Account, BrowserSession
 from core.errors import BrowserStartError
@@ -303,6 +303,8 @@ def sign_in(root=ROOT, http=requests, session_cls=BrowserSession, say=print, min
         say("  The app has no purchase account for US stores yet. Add one in Store Settings, Auto Purchasing.")
         return NOT_SIGNED_IN
     ready, refused = 0, False
+    note = Path(root) / BROWSER_FILE
+    os.environ[normal_browser.NOTE] = str(note)     # a browser that was closed before is closed again at the end
     for i, a in enumerate(accounts, 1):
         email = f", {a['email']}" if a.get("email") else ""
         say(f"  {i} of {len(accounts)}: {a['shop']}, purchase account {a['name']}{email} ({', '.join(a['stores'])})")
@@ -315,6 +317,11 @@ def sign_in(root=ROOT, http=requests, session_cls=BrowserSession, say=print, min
         except BrowserStartError as e:
             refused = True
             say(f"  {e}")
+    os.environ.pop(normal_browser.NOTE, None)
+    if refused:     # the page that opened there says why: it stays open for the person
+        note.unlink(missing_ok=True)
+    else:
+        normal_browser.close_opened(note, lambda text: say(f"  {text}"))
     return 0 if ready == len(accounts) else NOT_CONNECTED if refused else NOT_SIGNED_IN
 
 
