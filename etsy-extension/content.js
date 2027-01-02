@@ -3054,6 +3054,7 @@
     knownOrders = new Set(known);
     wholeOrders = new Set();
     const listed = new Map();  // every order on the pages: its number and its day ('' when the page does not say it)
+    const shipBy = new Map();  // known orders: their Ship by day as the list shows it now
     jsonEndpointBroken = false;
     cachedJsonTemplate = '';
     const { from: normFrom, to: normTo } = normalizeDateRange(dateFrom, dateTo);
@@ -3102,7 +3103,10 @@
           pageDatesAllOlderThanFrom = false;
         }
 
-        if (knownOrders.has(row.orderId)) continue;
+        if (knownOrders.has(row.orderId)) {
+          if (row.shipByDate) shipBy.set(row.orderId, row.shipByDate);
+          continue;
+        }
         if (hasDateFilter && !isOrderDateInRange(row.orderDate, normFrom, normTo)) continue;
         if (statusFilter && statusFilter !== 'all') {
           if (statusFilter === 'open' && row.status !== 'Open') continue;
@@ -3188,7 +3192,8 @@
     }
 
     return {
-      rows: countRows(), pagesScanned, rawRowsCount, listed: Array.from(listed), exactDays: Array.from(exactDays), notOpened,
+      rows: countRows(), pagesScanned, rawRowsCount, listed: Array.from(listed), shipBy: Array.from(shipBy),
+      exactDays: Array.from(exactDays), notOpened,
     };
   }
 

@@ -10,6 +10,7 @@
   const BUTTON = 'SellerPilot: download open orders';
   const DAYS = 2;       // today and the 2 days before, when a person presses the button
   const NAMED = 10;     // order numbers named in the line at most
+  const HERE = 'In SellerPilot';  // status of an order that the web app has (ETSY_HERE_STATUS in its order_file_import.py)
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   let busy = false;
 
@@ -108,12 +109,14 @@
       if (shown && !read) {
         throw new Error(`Etsy shows ${shown} new order${shown === 1 ? '' : 's'}, but none could be read. Etsy may have changed its page.`);
       }
-      await saveFile(buildCsv(rows, defaults.columns, ',', true, 'DD/MM/YYYY'), 'etsy-orders');
+      // The shop can change an order's Ship by day: of the orders that the web app has, only that day goes in the file.
+      const days = found.shipBy.map(([orderId, shipByDate]) => ({ orderId, shipByDate, status: HERE, sku: '-' }));
+      await saveFile(buildCsv([...rows, ...days], defaults.columns, ',', true, 'DD/MM/YYYY'), 'etsy-orders');
       const exact = new Set(rows.map((row) => row.orderId).filter((id) => found.exactDays.includes(id))).size;
       const names = older.slice(0, NAMED).join(', ') + (older.length > NAMED ? ' ...' : '');
       say('done', `${orders} new order${orders === 1 ? '' : 's'} saved.` +
         (orders ? ` Order dates: ${exact} from Etsy's order time, ${orders - exact} as the page shows them.` : '') +
-        (read > missing.length ? ` ${read - missing.length} in SellerPilot already.` : '') +
+        (read > missing.length ? ` ${read - missing.length} in SellerPilot already, Ship by day read for ${days.length}.` : '') +
         (leftOut.length ? ` Left out ${leftOut.length}: ${leftOut.join(', ')}.` : '') +
         (older.length ? ` Placed before ${since} and not saved: ${older.length} (${names}).` : '') +
         (found.notOpened && !(shown && read >= shown) ? ` Page ${found.notOpened} of the list did not open, so its orders were not read.` : '') +

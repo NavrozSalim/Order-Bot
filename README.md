@@ -289,6 +289,9 @@ laptop awake and unlocked) and **<account> Reverb sign-in** (opens Reverb in tha
   app has (`fetch-options.js`). The Completed tab is not read. When a person presses the extension's button, it still takes
   the last 2 days only. An extension before 1.5.0 opens every New order, also the ones the app has. When the New tab is not
   found, the tab that Etsy opened is read and the Orders page says so.
+- **Ship by date of orders that are here:** the shop can change it on Etsy. Since extension 1.5.5 the file also has the Ship by
+  day of the New orders that the app has (Status "In SellerPilot", without an address), and a Fetch puts it on the order.
+  Nothing else of such an order changes, and it is not opened.
 - **No Etsy order is missed:** the bot presses the extension's button when the list is drawn and has the number of orders that
   the New tab says. When the extension says that orders are missing ("Etsy shows 14 new orders, but only 12 could be read", or
   one without its address), the bot reads the list again for only those, twice at most, and puts them in the same file. What

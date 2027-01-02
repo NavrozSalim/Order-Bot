@@ -367,7 +367,7 @@ def test_extension_and_bot_use_the_same_words():
     states = set(re.findall(r"say\('(\w+)'", js))
     assert states == {"ready", "working", "done", "problem"}
     assert all(ep.LINE.match(f"SellerPilot {s}: x") for s in states)
-    assert "Left out" in js
+    assert "Left out" in js and "const HERE = 'In SellerPilot';" in js  # ETSY_HERE_STATUS in the web app
     manifest = json.loads((EXTENSION / "manifest.json").read_text(encoding="utf-8"))
     first, then = manifest["content_scripts"]
     for name in first["js"] + then["js"] + [manifest["background"]["service_worker"]]:
@@ -640,6 +640,19 @@ def test_what_is_still_missing_is_told_and_the_bot_stops_when_nothing_more_comes
     assert len(numbers(path)) == 1 + ep.READ_AGAIN == page.loads and "only 3 could be read" in note
 
 
+def test_orders_that_are_here_only_bring_their_ship_by_day(laptop):
+    """The file also has rows of orders that the web app has: they are told to the second look once, and added once."""
+    here = ROW.format("4100000001", "In SellerPilot")
+    page = Page(reads=[
+        (said("1 new order saved. 1 in SellerPilot already, Ship by day read for 1. Etsy shows 3 new orders, but only 2 could be read."),
+         rows("4200000001") + here),
+        (said("1 new order saved. 2 in SellerPilot already, Ship by day read for 2."),
+         rows("4200000002") + ROW.format("4200000001", "In SellerPilot") + here)])
+    path, note = fetch(laptop, page, WANTED)
+    assert numbers(path) == ["4200000001", "4100000001", "4200000002"] and note == ""
+    assert page.addresses[1].endswith("#sellerpilot_2000-01-01_4200000001_4100000001")
+
+
 @pytest.mark.parametrize("line", ["3 new orders saved.", "3 new orders saved. Left out 1: 4200000009 (no SKU).",
                                   "3 new orders saved. Left out 1: 4200000009 (shipped, not open)."])
 def test_read_once_when_another_look_cannot_help(laptop, line):
@@ -680,7 +693,7 @@ const content = fs.readFileSync(process.argv[1] + '/content.js', 'utf8');
 const code = content.slice(content.indexOf('  const idsOnPage ='), content.indexOf('  window.__ORDER_HARVEST_LISTENER__ = (msg'));
 const consts = content.match(/^  const (?:[A-Z_]+_MS|DETAIL_LOOKS|SAME_LOOKS) = .*$/gm).join('\n') +
   content.match(/^  const (?:sleep|pause) = .*$/gm).join('\n');
-const read = async ({ n, per, shown = n, deaf = 0, back = false, pager = 'button' }) => {
+const read = async ({ n, per, shown = n, deaf = 0, back = false, pager = 'button', known = 0 }) => {
   const ids = Array.from({ length: n }, (_, i) => String(4200000001 + i));
   const w = { now: 0, page: 1, since: 0, deaf, opened: [] };
   const go = (page) => { w.page = page; w.since = w.now; };
@@ -696,7 +709,8 @@ const read = async ({ n, per, shown = n, deaf = 0, back = false, pager = 'button
     ? buttons().filter((b) => b.getAttribute('aria-current')) : buttons()) };
   const window = { innerHeight: 800, scrollY: 0, scrollTo() {}, addEventListener() {}, removeEventListener() {},
     location: { href: 'https://www.etsy.com/your/orders/sold/new' } };
-  const row = (orderId) => ({ orderId, orderDate: '2026-12-30', status: 'Open', itemTitle: 'Stand', sku: 'A1' });
+  const row = (orderId) => ({ orderId, orderDate: '2026-12-30', shipByDate: orderId.endsWith('3') ? '' : 'Jan 5, 2027',
+    status: 'Open', itemTitle: 'Stand', sku: 'A1' });
   const scrape = new Function('document', 'window', 'location', 'setTimeout', 'Date', 'cleanText', 'findAllOrderCards',
     'extractOrdersFromDocument', 'enrichMissingRows', 'whyIncomplete', 'reportProgress', 'normalizeDateRange',
     'parseOrderDateToIso', 'isOrderDateInRange', 'exactDays',
@@ -708,13 +722,15 @@ const read = async ({ n, per, shown = n, deaf = 0, back = false, pager = 'button
       return list;
     }, () => '', () => {}, () => ({ from: '', to: '' }), (d) => d, () => true, new Set());
   w.whole = new Set();
-  const got = await scrape({ autoPaginate: true, maxPages: 50, statusFilter: 'all', everyPage: true, shown });
+  const got = await scrape({ autoPaginate: true, maxPages: 50, statusFilter: 'all', everyPage: true, shown, known: ids.slice(0, known) });
+  if (known) return [got.shipBy, got.rows.length];
   return [got.listed.length, new Set(got.rows.map((r) => r.orderId)).size, w.opened.length, got.notOpened];
 };
 (async () => console.log(JSON.stringify({
   slow: await read({ n: 14, per: 20 }), unknown: await read({ n: 14, per: 20, shown: 0 }), none: await read({ n: 0, per: 20 }),
   pages: await read({ n: 45, per: 20 }), numbers: await read({ n: 45, per: 20, pager: 'numbers' }),
   again: await read({ n: 30, per: 20, deaf: 1 }), stuck: await read({ n: 30, per: 20, deaf: 99 }),
+  known: await read({ n: 25, per: 20, known: 22 }),
   back: await read({ n: 45, per: 10, back: true }), backUnknown: await read({ n: 25, per: 10, back: true, shown: 0 }),
 })))();
 """
@@ -724,6 +740,10 @@ const read = async ({ n, per, shown = n, deaf = 0, back = false, pager = 'button
 def test_the_extension_reads_every_order_of_a_list_that_is_drawn_slowly():
     """2027-01-02: it read as soon as one order was there, stopped when a page came slowly, and lost its place in the list."""
     out = json.loads(subprocess.run(["node", "-e", LIST, str(EXTENSION)], capture_output=True, text=True, check=True).stdout)
+    # Orders that the web app has, on both pages: only their Ship by day, and not when the list shows none.
+    days, saved = out.pop("known")
+    assert saved == 3 and len(days) == 20
+    assert [day for day in days if day[0] in ("4200000001", "4200000022")] == [["4200000001", "Jan 5, 2027"], ["4200000022", "Jan 5, 2027"]]
     whole = {"slow": 14, "unknown": 14, "none": 0, "pages": 45, "numbers": 45, "again": 30, "back": 45, "backUnknown": 25}
     # [orders on the pages, orders in the file, orders opened, the page that did not open]
     assert out == {**{name: [n, n, n, 0] for name, n in whole.items()}, "stuck": [20, 20, 20, 2]}

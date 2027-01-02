@@ -18,6 +18,10 @@ ROMAN URDU INSTALLATION GUIDE (Urdu)
 6. Chrome toolbar mein OrderHarvest extension par click karein aur "Extract Orders & Download CSV" dabayein — aapki CSV file download ho jayegi!
 
 
+VERSION 1.5.5 (SellerPilot)
+- The file also has the Ship by day of the orders on the New tab that SellerPilot has already (Status "In SellerPilot", no
+  address), so that a day that was changed on Etsy is changed in SellerPilot too. These orders are still not opened.
+
 VERSION 1.5.4 (SellerPilot)
 - An order whose buyer typed the state in the city field too ("Springfield, CT, CT") is read. Before, its ZIP code was read
   wrongly and the order was left out as "no ZIP code". The city in the file is Springfield. The same for the state's full

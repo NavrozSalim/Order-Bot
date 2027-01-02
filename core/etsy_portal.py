@@ -6,7 +6,8 @@ Chrome (``own_chrome.py``), presses Etsy's New tab and then the extension's butt
 next to the button until it is done, and takes the file. Etsy's other tabs are never read.
 
 The web app sends the first day to fetch (since 2027-01-01 a day before every order) and the numbers of the orders it has
-already (``wanted``). They go to the extension at the end of the page's address, and it opens only the other orders.
+already (``wanted``). They go to the extension at the end of the page's address, and it opens only the other orders. Of
+the orders that the web app has, the file gets only the Ship by day, which the shop can change on Etsy.
 
 The extension is loaded once by hand in the Chrome profile that is signed in to Etsy; Chrome does not let a program do
 that. The bot never types a password and never solves a captcha: it beeps, tells the web app and waits for the person, with
@@ -143,7 +144,7 @@ def orders_address(wanted=None):
     since = str((wanted or {}).get("since") or "")
     if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", since):
         return ORDERS_URL
-    known = [k for k in map(str, wanted.get("known") or ()) if re.fullmatch(r"\d{8,12}", k)]
+    known = [k for k in dict.fromkeys(map(str, wanted.get("known") or ())) if re.fullmatch(r"\d{8,12}", k)]
     return "_".join([f"{ORDERS_URL}#sellerpilot", since, *known[:KNOWN_ORDERS]])
 
 
